@@ -1,0 +1,23 @@
+# --- Secretos: NUNCA se versionan (condición de aprobación 2) ---
+.secrets/
+.secrets*/
+.env
+.vscode/
+*.pem
+*.key
+*_ed25519
+*_rsa
+
+# --- Estado de Vagrant y de OpenTofu (se queda en la máquina del operador) ---
+.vagrant/
+tofu/.terraform/
+tofu/*.tfstate
+tofu/*.tfstate.*
+tofu/*.tfplan
+crash.log
+
+# --- Resultados generados ---
+logs/
+loadtest/resultados/
+*.retry
+.video/
