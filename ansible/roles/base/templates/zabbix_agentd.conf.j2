@@ -1,0 +1,9 @@
+# {{ ansible_managed }}
+PidFile=/run/zabbix/zabbix_agentd.pid
+LogFile=/var/log/zabbix-agent/zabbix_agentd.log
+LogFileSize=1
+Server={{ ip_monitoreo }}
+ServerActive={{ ip_monitoreo }}
+Hostname={{ inventory_hostname }}
+# Metadato usado por la acción de autorregistro de Zabbix
+HostMetadata=nexo-linux sede={{ sede }}

@@ -1,0 +1,35 @@
+# Motor de contenedores: Docker CE + plugin compose desde el repositorio oficial de Docker
+- name: Directorio de llaves de APT
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: "0755"
+
+- name: Llave del repositorio de Docker
+  ansible.builtin.get_url:
+    url: https://download.docker.com/linux/debian/gpg
+    dest: /etc/apt/keyrings/docker.asc
+    mode: "0644"
+
+- name: Repositorio de Docker
+  ansible.builtin.apt_repository:
+    repo: "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian {{ ansible_distribution_release }} stable"
+    filename: docker
+    state: present
+
+- name: Docker CE y compose
+  ansible.builtin.apt:
+    name: [docker-ce, docker-ce-cli, containerd.io, docker-compose-plugin, python3-docker]
+    state: present
+
+- name: Docker habilitado al arranque
+  ansible.builtin.service:
+    name: docker
+    state: started
+    enabled: true
+
+- name: Directorio raíz de los servicios NEXO
+  ansible.builtin.file:
+    path: /opt/nexo
+    state: directory
+    mode: "0755"

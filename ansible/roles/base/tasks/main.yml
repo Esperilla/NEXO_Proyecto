@@ -1,0 +1,83 @@
+- name: Nombre del equipo según el inventario
+  ansible.builtin.hostname:
+    name: "{{ inventory_hostname }}"
+
+- name: Resolución local de los nodos del laboratorio
+  ansible.builtin.blockinfile:
+    path: /etc/hosts
+    marker: "# {mark} NEXO laboratorio (gestionado por Ansible)"
+    block: |
+      {% for h in groups['linux'] + groups['windows'] %}
+      {{ hostvars[h].ansible_host }} {{ h }}.{{ lab_dominio }} {{ h }}
+      {% endfor %}
+
+- name: Paquetes base
+  ansible.builtin.apt:
+    name: [chrony, curl, ca-certificates, gnupg, jq, dnsutils, zabbix-agent]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Rutas hacia la nube a través del gateway WireGuard (xal-dc01)
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/nexo-rutas.service
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=NEXO rutas hacia Azure por el túnel de Xalapa
+      After=network-online.target
+      Wants=network-online.target
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/sbin/ip route replace {{ nube_red }} via {{ gateway_nube }}
+      ExecStart=/usr/sbin/ip route replace {{ wg_red }} via {{ gateway_nube }}
+      [Install]
+      WantedBy=multi-user.target
+  when: ansible_host != gateway_nube
+  register: rutas_unit
+
+- name: Activar las rutas hacia la nube
+  ansible.builtin.systemd_service:
+    name: nexo-rutas.service
+    enabled: true
+    state: started
+    daemon_reload: "{{ rutas_unit is changed }}"
+  when: ansible_host != gateway_nube
+
+# Si la interfaz del laboratorio se baja y se sube, el kernel borra sus rutas: se reponen solas
+- name: Reponer las rutas cada vez que sube una interfaz (ifupdown)
+  ansible.builtin.copy:
+    dest: /etc/network/if-up.d/nexo-rutas
+    mode: "0755"
+    content: |
+      #!/bin/sh
+      # Gestionado por Ansible (rol base)
+      ip route replace {{ nube_red }} via {{ gateway_nube }} 2>/dev/null || true
+      ip route replace {{ wg_red }} via {{ gateway_nube }} 2>/dev/null || true
+  when: ansible_host != gateway_nube
+
+- name: ¿Están las rutas hacia la nube?
+  ansible.builtin.command: ip route show {{ wg_red }}
+  register: ruta_wg
+  changed_when: false
+  when: ansible_host != gateway_nube
+
+- name: Corregir deriva de rutas (reaplicarlas si faltan)
+  ansible.builtin.systemd_service:
+    name: nexo-rutas.service
+    state: restarted
+  when: ansible_host != gateway_nube and gateway_nube not in ruta_wg.stdout
+
+- name: Agente Zabbix con autorregistro activo hacia Huatusco
+  ansible.builtin.template:
+    src: zabbix_agentd.conf.j2
+    dest: /etc/zabbix/zabbix_agentd.conf
+    mode: "0644"
+  notify: Reiniciar agente zabbix
+
+- name: Agente Zabbix habilitado
+  ansible.builtin.service:
+    name: zabbix-agent
+    state: started
+    enabled: true
