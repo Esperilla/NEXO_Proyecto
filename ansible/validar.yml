@@ -1,0 +1,213 @@
+# Evidencia verificable de la sección 3 del proyecto. No cambia la configuración (solo prueba).
+# Uso: .\nexo.ps1 validar
+
+- name: "U5/U3 · Xalapa: directorio, SSO y registros de correo en DNS"
+  hosts: directorio
+  become: true
+  gather_facts: false
+  vars_files: [/vagrant/.secrets/secrets.yml]
+  tasks:
+    - name: OUs por sede en LDAP
+      ansible.builtin.command: >
+        ldapsearch -x -LLL -H ldap://127.0.0.1 -D cn=admin,dc=sierraverde,dc=test -w {{ secreto_ldap_admin }}
+        -b dc=sierraverde,dc=test (objectClass=organizationalUnit) dn
+      register: ous
+      changed_when: false
+      no_log: true
+    - ansible.builtin.debug: { msg: "{{ ous.stdout_lines | select('match', '^dn') | list }}" }
+
+    - name: Token de administración de Keycloak
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/realms/master/protocol/openid-connect/token
+        method: POST
+        body_format: form-urlencoded
+        body: { grant_type: password, client_id: admin-cli, username: admin, password: "{{ secreto_keycloak_admin }}" }
+      register: kc_token
+      no_log: true
+    - name: El usuario de prueba existe en Keycloak y viene federado desde LDAP
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/admin/realms/sierraverde/users?username=auditor.prueba&exact=true
+        headers: { Authorization: "Bearer {{ kc_token.json.access_token }}" }
+      register: kc_usuario
+    - ansible.builtin.assert:
+        that:
+          - kc_usuario.json | length == 1
+          - kc_usuario.json[0].federationLink is defined
+        success_msg: "auditor.prueba federado desde LDAP (federationLink={{ kc_usuario.json[0].federationLink }})"
+
+    - name: SPF, DMARC y DKIM publicados
+      ansible.builtin.command: "dig +short TXT {{ item }} @127.0.0.1"
+      loop: ["{{ lab_dominio }}", "_dmarc.{{ lab_dominio }}", "mail._domainkey.{{ lab_dominio }}"]
+      register: txt
+      changed_when: false
+    - ansible.builtin.assert:
+        that: txt.results | map(attribute='stdout') | select('ne', '') | list | length == 3
+        success_msg: "{{ txt.results | map(attribute='stdout') | map('truncate', 90) | list }}"
+
+- name: "U4/U3 · Coatepec: RAID, NAS, correo con DKIM y respaldo restaurado"
+  hosts: correo_nas
+  become: true
+  gather_facts: false
+  vars_files: [/vagrant/.secrets/secrets.yml]
+  tasks:
+    - name: Estado del arreglo RAID5
+      ansible.builtin.command: mdadm --detail /dev/md0
+      register: raid
+      changed_when: false
+    - ansible.builtin.debug: { msg: "{{ raid.stdout_lines | select('search', 'Raid Level|State :|Active Devices|Failed Devices|/dev/sd') | list }}" }
+
+    - name: Enviar correo autenticado auditor.prueba -> rsolis (puerto 587)
+      ansible.builtin.command: >
+        swaks --server 127.0.0.1 --port 587 --auth LOGIN
+        --auth-user auditor.prueba@{{ lab_dominio }} --auth-password {{ secreto_buzones }}
+        --from auditor.prueba@{{ lab_dominio }} --to rsolis@{{ lab_dominio }}
+        --header "Subject: Prueba NEXO {{ lookup('pipe', 'date +%s') }}" --body "Evidencia U3"
+      changed_when: false
+      no_log: true
+    - name: Esperar la entrega en el buzón de rsolis
+      ansible.builtin.shell: "ls -t /opt/nexo/correo/dms/mail-data/{{ lab_dominio }}/rsolis/new/* | head -1"
+      register: mensaje
+      until: mensaje.stdout | length > 0
+      retries: 15
+      delay: 2
+      changed_when: false
+    - name: Encabezados del mensaje recibido
+      ansible.builtin.shell: "grep -E '^(DKIM-Signature|Authentication-Results|Received-SPF|From|To|Subject):' {{ mensaje.stdout }}"
+      register: encabezados
+      changed_when: false
+    - ansible.builtin.debug: { var: encabezados.stdout_lines }
+    - name: Verificar la firma DKIM contra el DNS del laboratorio
+      ansible.builtin.command: "/usr/local/bin/nexo-verificar-dkim {{ mensaje.stdout }}"
+      changed_when: false
+
+    - name: Webmail Roundcube - iniciar sesión como soporte y llegar a la bandeja
+      ansible.builtin.shell: |
+        set -e
+        jar=$(mktemp)
+        tok=$(curl -fsS -c "$jar" http://127.0.0.1:8081/ | grep -oP 'name="_token" value="\K[^"]+')
+        destino=$(curl -sS -b "$jar" -c "$jar" -o /dev/null -w '%{http_code} %{redirect_url}' \
+          --data-urlencode "_token=$tok" --data-urlencode "_user=soporte" --data-urlencode "_pass=$RC_PASS" \
+          -d "_task=login&_action=login&_timezone=America/Mexico_City" "http://127.0.0.1:8081/?_task=login")
+        rm -f "$jar"
+        echo "$destino"
+        echo "$destino" | grep -q '_task=mail'
+      environment:
+        RC_PASS: "{{ secreto_buzones }}"
+      register: webmail
+      changed_when: false
+      retries: 6
+      delay: 10
+      until: webmail.rc == 0
+      no_log: true
+    - ansible.builtin.debug: { msg: "Roundcube: sesión de soporte@ iniciada ({{ webmail.stdout }})" }
+
+    - name: Acceso al NAS con usuario de área (lista el recurso produccion)
+      ansible.builtin.command: "smbclient //127.0.0.1/produccion -U u-produccion%{{ secreto_nas }} -c ls"
+      changed_when: false
+      no_log: true
+
+    - name: Respaldo de la BD del portal hacia el NAS (por el túnel)
+      ansible.builtin.command: /usr/local/bin/nexo-respaldo-portal
+      register: respaldo
+      changed_when: false
+      when: lookup('ansible.builtin.file', '/vagrant/.secrets/nube.json', errors='ignore') | default('', true) | length > 0
+    - name: Restaurar el último respaldo en un PostgreSQL temporal
+      ansible.builtin.command: /usr/local/bin/nexo-probar-restauracion
+      register: restauracion
+      changed_when: false
+      when: respaldo is not skipped
+    - ansible.builtin.debug: { msg: "{{ restauracion.stdout_lines | default('nube no desplegada') }}" }
+
+- name: "U4/U7 · Huatusco: cliente Linux del NAS y alcance de la nube por el túnel"
+  hosts: monitoreo
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Escribir en el NAS desde Linux
+      ansible.builtin.shell: "date > /mnt/nas-ti/evidencia-linux-hua.txt && cat /mnt/nas-ti/evidencia-linux-hua.txt && df -h /mnt/nas-ti | tail -1"
+      register: nas_linux
+      changed_when: false
+    - ansible.builtin.debug: { var: nas_linux.stdout_lines }
+    - name: Portal en la nube alcanzable por el túnel WireGuard
+      ansible.builtin.command: ping -c 2 -W 3 {{ ip_portal_wg }}
+      changed_when: false
+      failed_when: false
+      register: ping_nube
+    - ansible.builtin.debug: { msg: "{{ ping_nube.stdout_lines[-2:] if ping_nube.rc == 0 else 'túnel sin respuesta' }}" }
+
+- name: "U4 · Córdoba: cliente Windows del NAS"
+  hosts: windows
+  gather_facts: false
+  vars_files: [/vagrant/.secrets/secrets.yml]
+  tasks:
+    - name: Escribir en el NAS desde Windows (unidad Z:)
+      ansible.windows.win_powershell:
+        script: |
+          Get-SmbGlobalMapping | ForEach-Object { "Mapeo: $($_.LocalPath) -> $($_.RemotePath) [$($_.Status)]" }
+          Set-Content -Path 'Z:\evidencia-windows-cor.txt' -Value (Get-Date -Format s)
+          $a = Get-Item 'Z:\evidencia-windows-cor.txt'
+          "Escrito: $($a.FullName) ($($a.Length) bytes, $($a.LastWriteTime))"
+      register: nas_win
+      changed_when: false
+      become: true
+      become_method: ansible.builtin.runas
+      become_user: SYSTEM
+    - ansible.builtin.debug: { var: nas_win.output }
+
+- name: "U5 · Inicio de sesión único: portal (OIDC) y Zabbix (SAML) con el mismo usuario"
+  hosts: monitoreo
+  gather_facts: false
+  tasks:
+    - name: Flujo completo de SSO con auditor.prueba
+      ansible.builtin.command: python3 /vagrant/scripts/probar-sso.py
+      register: sso
+      changed_when: false
+      when: lookup('ansible.builtin.file', '/vagrant/.secrets/nube.json', errors='ignore') | default('', true) | length > 0
+    - ansible.builtin.debug: { var: sso.stdout_lines }
+      when: sso is not skipped
+
+- name: "U1 · Huatusco: todos los nodos registrados y disponibles en Zabbix"
+  hosts: monitoreo
+  gather_facts: false
+  vars_files: [/vagrant/.secrets/secrets.yml]
+  tasks:
+    - name: Sesión en la API de Zabbix
+      ansible.builtin.uri:
+        url: "http://{{ ip_monitoreo }}:8080/api_jsonrpc.php"
+        method: POST
+        body_format: json
+        body: { jsonrpc: "2.0", method: user.login, params: { username: Admin, password: "{{ secreto_zabbix_admin }}" }, id: 1 }
+      register: zbx
+      no_log: true
+    - name: Hosts y disponibilidad del agente activo
+      ansible.builtin.uri:
+        url: "http://{{ ip_monitoreo }}:8080/api_jsonrpc.php"
+        method: POST
+        body_format: json
+        headers: { Authorization: "Bearer {{ zbx.json.result }}" }
+        body: { jsonrpc: "2.0", method: host.get, params: { output: [host, active_available], selectHostGroups: [name] }, id: 2 }
+      register: zbx_hosts
+      # Recién construido, un agente tarda hasta ~2 min en autorregistrarse y enviar su primer latido
+      until: >-
+        zbx_hosts.json.result | length >= 5 and
+        zbx_hosts.json.result | selectattr('active_available', 'ne', '1') | list | length == 0
+      retries: 18
+      delay: 10
+    - ansible.builtin.debug:
+        msg: "{{ zbx_hosts.json.result | map(attribute='host') | zip(zbx_hosts.json.result | map(attribute='active_available') | map('replace', '1', 'DISPONIBLE') | map('replace', '2', 'NO DISPONIBLE') | map('replace', '0', 'desconocido')) | map('join', ' -> ') | list }}"
+    - ansible.builtin.assert:
+        that:
+          - zbx_hosts.json.result | length >= 5
+          - zbx_hosts.json.result | selectattr('active_available', 'ne', '1') | list | length == 0
+        success_msg: "{{ zbx_hosts.json.result | length }} nodos registrados automáticamente"
+
+    - name: Problemas activos en este momento
+      ansible.builtin.uri:
+        url: "http://{{ ip_monitoreo }}:8080/api_jsonrpc.php"
+        method: POST
+        body_format: json
+        headers: { Authorization: "Bearer {{ zbx.json.result }}" }
+        body: { jsonrpc: "2.0", method: problem.get, params: { output: [name, severity] }, id: 3 }
+      register: zbx_problemas
+    - ansible.builtin.debug:
+        msg: "{{ zbx_problemas.json.result | map(attribute='name') | list or 'Sin problemas activos' }}"
