@@ -1,0 +1,78 @@
+# Evidencia U1: al detener un servicio, Zabbix lo detecta y envía una alerta por el correo de la U3.
+# Uso: vagrant ssh hua-mon01 -c "bash /vagrant/scripts/ejecutar-ansible.sh probar-alerta.yml"
+#      (opcional: -e servicio=keycloak  |  servicios disponibles: keycloak, openldap)
+- name: Detener un servicio crítico en Xalapa
+  hosts: directorio
+  become: true
+  gather_facts: false
+  vars:
+    servicio: keycloak
+  tasks:
+    - name: Marca de tiempo del inicio de la prueba
+      ansible.builtin.set_fact:
+        prueba_inicio: "{{ lookup('pipe', 'date +%s') | int }}"
+      delegate_to: localhost
+      delegate_facts: true
+      run_once: true
+
+    - name: "Detener el contenedor {{ servicio }}"
+      ansible.builtin.command: "docker stop {{ servicio }}"
+      changed_when: true
+
+- name: Esperar el correo de PROBLEMA en el buzón de soporte (Coatepec)
+  hosts: correo_nas
+  become: true
+  gather_facts: false
+  vars:
+    buzon: "/opt/nexo/correo/dms/mail-data/{{ lab_dominio }}/soporte/new"
+    inicio: "{{ hostvars['localhost'].prueba_inicio }}"
+  tasks:
+    - name: Esperar la alerta (máx. 5 min)
+      ansible.builtin.shell: |
+        for f in $(find {{ buzon }} -type f -newermt "@{{ inicio }}" 2>/dev/null); do
+          grep -m1 '^Subject:.*PROBLEMA.*Keycloak' "$f" && exit 0
+        done
+        exit 1
+      register: alerta
+      until: alerta.rc == 0
+      retries: 30
+      delay: 10
+      changed_when: false
+    - name: Alerta recibida
+      ansible.builtin.debug:
+        msg: "{{ alerta.stdout }} (a los {{ (lookup('pipe', 'date +%s') | int) - (inicio | int) }} s de detener el servicio)"
+
+- name: Recuperar el servicio con el mismo código
+  hosts: directorio
+  become: true
+  gather_facts: false
+  vars:
+    servicio: keycloak
+  tasks:
+    - name: Levantar de nuevo el servicio (estado deseado del rol)
+      community.docker.docker_compose_v2:
+        project_src: "/opt/nexo/{{ 'ldap' if servicio == 'openldap' else servicio }}"
+        state: present
+
+- name: Esperar el correo de RESUELTO
+  hosts: correo_nas
+  become: true
+  gather_facts: false
+  vars:
+    buzon: "/opt/nexo/correo/dms/mail-data/{{ lab_dominio }}/soporte/new"
+    inicio: "{{ hostvars['localhost'].prueba_inicio }}"
+  tasks:
+    - name: Esperar el aviso de recuperación (máx. 5 min)
+      ansible.builtin.shell: |
+        for f in $(find {{ buzon }} -type f -newermt "@{{ inicio }}" 2>/dev/null); do
+          grep -m1 '^Subject:.*RESUELTO.*Keycloak' "$f" && exit 0
+        done
+        exit 1
+      register: resuelto
+      until: resuelto.rc == 0
+      retries: 30
+      delay: 10
+      changed_when: false
+    - name: Recuperación notificada
+      ansible.builtin.debug:
+        msg: "{{ resuelto.stdout }}"
