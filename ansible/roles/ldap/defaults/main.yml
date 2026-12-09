@@ -1,0 +1,14 @@
+ldap_base_dn: "dc=sierraverde,dc=test"
+ldap_admin_dn: "cn=admin,{{ ldap_base_dn }}"
+ldap_imagen: osixia/openldap:1.5.0
+
+# Unidades organizacionales: una por sede + grupos
+ldap_ous: [Xalapa, Coatepec, Huatusco, Cordoba, Grupos]
+
+# Usuarios de prueba creados por código (la contraseña viene de .secrets)
+ldap_usuarios:
+  - { uid: auditor.prueba, nombre: Auditor, apellido: Prueba, ou: Xalapa }
+  - { uid: rsolis,  nombre: Renata, apellido: Solis,   ou: Xalapa }
+  - { uid: imendoza, nombre: Ivan,  apellido: Mendoza, ou: Coatepec }
+  - { uid: preyes,  nombre: Paola,  apellido: Reyes,   ou: Huatusco }
+  - { uid: turibe,  nombre: Tomas,  apellido: Uribe,   ou: Cordoba }

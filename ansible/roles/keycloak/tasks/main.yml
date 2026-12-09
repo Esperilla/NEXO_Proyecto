@@ -1,0 +1,80 @@
+# Keycloak como contenedor INMUTABLE:
+#  - la configuración del realm vive en Git (templates/realm.json.j2) y se importa al arrancar
+#  - las identidades viven en LDAP (federación de usuarios, solo lectura)
+#  - la llave de firma del realm vive en la VM (/opt/nexo/keycloak), así los servicios no se reconfiguran
+# Destruir el contenedor no pierde nada: se recrea idéntico con este rol.
+
+- name: Librería criptográfica para generar la llave del realm
+  ansible.builtin.apt:
+    name: [python3-cryptography]
+    state: present
+
+- name: Directorios de Keycloak
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"   # el contenedor corre como uid 1000 y debe poder leer el import
+  loop: [/opt/nexo/keycloak, /opt/nexo/keycloak/import]
+
+- name: Llave privada estable del realm
+  community.crypto.openssl_privatekey:
+    path: /opt/nexo/keycloak/realm.key
+    type: RSA
+    size: 2048
+    mode: "0600"
+
+- name: Certificado del realm (lo usan Zabbix/SAML y el portal/OIDC)
+  community.crypto.x509_certificate:
+    path: /opt/nexo/keycloak/realm.crt
+    privatekey_path: /opt/nexo/keycloak/realm.key
+    provider: selfsigned
+    selfsigned_not_after: "+3650d"
+    mode: "0644"
+
+- name: Leer llave y certificado
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop: [/opt/nexo/keycloak/realm.key, /opt/nexo/keycloak/realm.crt]
+  register: kc_pem
+  no_log: true
+
+- name: Definición del realm sierraverde (importada al arrancar)
+  ansible.builtin.template:
+    src: realm.json.j2
+    dest: /opt/nexo/keycloak/import/sierraverde-realm.json
+    mode: "0644"
+  vars:
+    kc_llave: "{{ kc_pem.results[0].content | b64decode }}"
+    kc_cert: "{{ kc_pem.results[1].content | b64decode }}"
+  no_log: true
+  register: kc_realm_archivo
+
+- name: Variables secretas del contenedor
+  ansible.builtin.copy:
+    dest: /opt/nexo/keycloak/.env
+    mode: "0600"
+    content: |
+      KC_BOOTSTRAP_ADMIN_PASSWORD={{ secreto_keycloak_admin }}
+  no_log: true
+
+- name: Definición del contenedor
+  ansible.builtin.template:
+    src: compose.yml.j2
+    dest: /opt/nexo/keycloak/compose.yml
+    mode: "0644"
+  register: kc_compose
+
+- name: Keycloak en ejecución (se recrea si cambió el realm para reimportarlo)
+  community.docker.docker_compose_v2:
+    project_src: /opt/nexo/keycloak
+    state: present
+    recreate: "{{ 'always' if (kc_realm_archivo is changed or kc_compose is changed) else 'auto' }}"
+
+- name: Esperar a que Keycloak esté listo
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:9000/health/ready"
+    status_code: 200
+  register: kc_listo
+  until: kc_listo.status == 200
+  retries: 60
+  delay: 5

@@ -1,0 +1,21 @@
+# {{ ansible_managed }}
+services:
+  keycloak:
+    image: {{ kc_imagen }}
+    container_name: keycloak
+    restart: unless-stopped
+    command: ["start", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: "${KC_BOOTSTRAP_ADMIN_PASSWORD}"
+      KC_HOSTNAME: "{{ kc_url }}"
+      KC_HTTP_ENABLED: "true"
+      KC_HEALTH_ENABLED: "true"
+      KC_DB: dev-file
+      JAVA_OPTS_KC_HEAP: "-XX:MaxRAMPercentage=55 -XX:InitialRAMPercentage=20"
+    mem_limit: 768m
+    ports:
+      - "8080:8080"
+      - "127.0.0.1:9000:9000"
+    volumes:
+      - ./import:/opt/keycloak/data/import:ro

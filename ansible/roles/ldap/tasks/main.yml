@@ -1,0 +1,112 @@
+- name: Librería LDAP de Python para los módulos de Ansible
+  ansible.builtin.apt:
+    name: [python3-ldap, ldap-utils]
+    state: present
+
+- name: Directorio del servicio
+  ansible.builtin.file:
+    path: /opt/nexo/ldap
+    state: directory
+    mode: "0750"
+
+- name: Variables secretas del contenedor (solo en la VM, modo 600)
+  ansible.builtin.copy:
+    dest: /opt/nexo/ldap/.env
+    mode: "0600"
+    content: |
+      LDAP_ADMIN_PASSWORD={{ secreto_ldap_admin }}
+  no_log: true
+
+- name: Definición del contenedor OpenLDAP
+  ansible.builtin.template:
+    src: compose.yml.j2
+    dest: /opt/nexo/ldap/compose.yml
+    mode: "0644"
+
+- name: OpenLDAP en ejecución
+  community.docker.docker_compose_v2:
+    project_src: /opt/nexo/ldap
+    state: present
+    wait: true
+
+- name: Esperar a que LDAP acepte conexiones
+  ansible.builtin.wait_for:
+    port: 389
+    host: 127.0.0.1
+    timeout: 120
+
+- name: Esperar a que el árbol base responda
+  ansible.builtin.command: >
+    ldapsearch -x -H ldap://127.0.0.1 -D "{{ ldap_admin_dn }}" -w "{{ secreto_ldap_admin }}" -b "{{ ldap_base_dn }}" -s base
+  register: base_ldap
+  until: base_ldap.rc == 0
+  retries: 20
+  delay: 3
+  changed_when: false
+  no_log: true
+
+- name: Unidades organizacionales por sede
+  community.general.ldap_entry:
+    dn: "ou={{ item }},{{ ldap_base_dn }}"
+    objectClass: [organizationalUnit]
+    server_uri: ldap://127.0.0.1
+    bind_dn: "{{ ldap_admin_dn }}"
+    bind_pw: "{{ secreto_ldap_admin }}"
+  loop: "{{ ldap_ous }}"
+
+- name: Usuarios por sede
+  community.general.ldap_entry:
+    dn: "uid={{ item.uid }},ou={{ item.ou }},{{ ldap_base_dn }}"
+    objectClass: [inetOrgPerson, organizationalPerson, person]
+    attributes:
+      uid: "{{ item.uid }}"
+      cn: "{{ item.nombre }} {{ item.apellido }}"
+      givenName: "{{ item.nombre }}"
+      sn: "{{ item.apellido }}"
+      mail: "{{ item.uid }}@{{ lab_dominio }}"
+      ou: "{{ item.ou }}"
+    server_uri: ldap://127.0.0.1
+    bind_dn: "{{ ldap_admin_dn }}"
+    bind_pw: "{{ secreto_ldap_admin }}"
+  loop: "{{ ldap_usuarios }}"
+  loop_control: { label: "{{ item.uid }}" }
+
+- name: Contraseña de los usuarios de prueba
+  community.general.ldap_passwd:
+    dn: "uid={{ item.uid }},ou={{ item.ou }},{{ ldap_base_dn }}"
+    passwd: "{{ secreto_usuario_prueba }}"
+    server_uri: ldap://127.0.0.1
+    bind_dn: "{{ ldap_admin_dn }}"
+    bind_pw: "{{ secreto_ldap_admin }}"
+  loop: "{{ ldap_usuarios }}"
+  loop_control: { label: "{{ item.uid }}" }
+  no_log: true
+
+- name: Grupo de usuarios del portal de trazabilidad
+  community.general.ldap_entry:
+    dn: "cn=portal-trazabilidad,ou=Grupos,{{ ldap_base_dn }}"
+    objectClass: [groupOfNames]
+    attributes:
+      member: "uid={{ ldap_usuarios[0].uid }},ou={{ ldap_usuarios[0].ou }},{{ ldap_base_dn }}"
+    server_uri: ldap://127.0.0.1
+    bind_dn: "{{ ldap_admin_dn }}"
+    bind_pw: "{{ secreto_ldap_admin }}"
+
+- name: Miembros del grupo del portal
+  community.general.ldap_attrs:
+    dn: "cn=portal-trazabilidad,ou=Grupos,{{ ldap_base_dn }}"
+    attributes:
+      member: "uid={{ item.uid }},ou={{ item.ou }},{{ ldap_base_dn }}"
+    state: present
+    server_uri: ldap://127.0.0.1
+    bind_dn: "{{ ldap_admin_dn }}"
+    bind_pw: "{{ secreto_ldap_admin }}"
+  loop: "{{ ldap_usuarios }}"
+  loop_control: { label: "{{ item.uid }}" }
+
+- name: Respaldo diario del directorio (LDIF) para restaurar el IdP
+  ansible.builtin.cron:
+    name: respaldo-ldap
+    minute: "15"
+    hour: "*/6"
+    job: "docker exec openldap slapcat -n 1 > /opt/nexo/ldap/respaldo-directorio.ldif 2>/dev/null"

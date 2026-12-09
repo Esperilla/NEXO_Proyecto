@@ -1,0 +1,8 @@
+kc_imagen: quay.io/keycloak/keycloak:26.4.0
+kc_realm: sierraverde
+kc_url: "http://{{ ip_sso }}:8080"
+zabbix_url: "http://{{ ip_monitoreo }}:8080"
+
+# URL pública del portal en la nube (OpenTofu la deja en .secrets/nube.json)
+nube: "{{ lookup('ansible.builtin.file', '/vagrant/.secrets/nube.json', errors='ignore') | default('{}', true) | from_json }}"
+portal_url: "{{ nube.url_portal | default('https://portal.invalid') }}"
