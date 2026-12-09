@@ -1,0 +1,56 @@
+# Respaldo automático de la base de datos de trazabilidad (en Azure) hacia el NAS de Coatepec.
+# El respaldo hacia almacenamiento de objetos (Azure Blob) lo hace la propia VM de la nube (cloud-init).
+- name: Cliente de PostgreSQL
+  ansible.builtin.apt:
+    name: [postgresql-client]
+    state: present
+
+- name: Credencial del usuario de respaldo (solo lectura) para pg_dump
+  ansible.builtin.copy:
+    dest: /root/.pgpass
+    mode: "0600"
+    content: "{{ ip_portal_wg }}:5432:trazabilidad:respaldo:{{ secreto_respaldo_db }}\n"
+  no_log: true
+
+- name: Script de respaldo hacia el NAS
+  ansible.builtin.copy:
+    dest: /usr/local/bin/nexo-respaldo-portal
+    mode: "0755"
+    content: |
+      #!/usr/bin/env bash
+      # Respaldo de la BD del portal (vía túnel WireGuard) hacia el NAS. Conserva 14 días.
+      set -euo pipefail
+      destino=/srv/nas/respaldos/portal
+      mkdir -p "$destino"
+      archivo="$destino/trazabilidad-$(date +%Y%m%d-%H%M%S).dump"
+      pg_dump -h {{ ip_portal_wg }} -U respaldo -d trazabilidad -Fc -f "$archivo.tmp"
+      mv "$archivo.tmp" "$archivo"
+      ln -sfn "$archivo" "$destino/ultimo.dump"
+      find "$destino" -name 'trazabilidad-*.dump' -mtime +14 -delete
+      echo "respaldo OK: $archivo"
+
+- name: Script de prueba de restauración (en un PostgreSQL temporal)
+  ansible.builtin.copy:
+    dest: /usr/local/bin/nexo-probar-restauracion
+    mode: "0755"
+    content: |
+      #!/usr/bin/env bash
+      # Restaura el último respaldo del NAS en un contenedor desechable y cuenta los lotes.
+      set -euo pipefail
+      dump=/srv/nas/respaldos/portal/ultimo.dump
+      docker rm -f prueba-restauracion >/dev/null 2>&1 || true
+      docker run -d --name prueba-restauracion -e POSTGRES_PASSWORD=temporal -e POSTGRES_DB=trazabilidad postgres:17-alpine >/dev/null
+      trap 'docker rm -f prueba-restauracion >/dev/null' EXIT
+      until docker exec prueba-restauracion pg_isready -U postgres >/dev/null 2>&1; do sleep 2; done
+      sleep 3
+      docker cp "$(readlink -f $dump)" prueba-restauracion:/tmp/r.dump
+      docker exec prueba-restauracion pg_restore -U postgres -d trazabilidad --no-owner --no-privileges /tmp/r.dump
+      n=$(docker exec prueba-restauracion psql -U postgres -d trazabilidad -tAc 'select count(*) from lotes')
+      echo "RESTAURACION OK: $n lotes recuperados de $(readlink -f $dump)"
+
+- name: Respaldo cada 6 horas
+  ansible.builtin.cron:
+    name: respaldo-portal-nas
+    minute: "0"
+    hour: "*/6"
+    job: "/usr/local/bin/nexo-respaldo-portal >> /var/log/nexo-respaldo.log 2>&1"
