@@ -1,0 +1,102 @@
+#cloud-config
+# VM del portal de trazabilidad (Ubuntu 24.04). Todo lo que hay aquí se genera desde el repositorio.
+package_update: true
+# zabbix-agent ya no está en los repositorios de Ubuntu 24.04: el agente 2 se instala del repositorio oficial (runcmd)
+packages: [docker.io, docker-compose-v2, wireguard, jq, cron]
+
+write_files:
+  # --- Túnel sitio-a-nube ---
+  - path: /etc/wireguard/wg0.conf
+    permissions: "0600"
+    content: |
+      [Interface]
+      Address = ${wg_ip_nube}/24
+      ListenPort = 51820
+      PrivateKey = ${wg_privada_nube}
+      [Peer]
+      # Gateway del laboratorio (xal-dc01)
+      PublicKey = ${wg_publica_lab}
+      AllowedIPs = ${wg_ip_lab}/32, ${lab_red}
+
+  # Docker debe arrancar después del túnel: PostgreSQL escucha en la IP del túnel
+  - path: /etc/systemd/system/docker.service.d/10-wireguard.conf
+    content: |
+      [Unit]
+      After=wg-quick@wg0.service
+      Wants=wg-quick@wg0.service
+
+  # --- Aplicación ---
+  - path: /opt/portal/app/app.py
+    encoding: b64
+    content: ${app_py}
+  - path: /opt/portal/app/requirements.txt
+    encoding: b64
+    content: ${requirements}
+  - path: /opt/portal/app/Dockerfile
+    encoding: b64
+    content: ${dockerfile}
+  - path: /opt/portal/compose.yml
+    encoding: b64
+    content: ${compose}
+  - path: /opt/portal/Caddyfile
+    encoding: b64
+    content: ${caddyfile}
+  - path: /opt/portal/.env
+    permissions: "0600"
+    content: |
+      PORTAL_DB_PASSWORD=${portal_db_password}
+      RESPALDO_DB_PASSWORD=${respaldo_db_password}
+      FLASK_SECRET=${flask_secret}
+      OIDC_ISSUER=${oidc_issuer}
+      OIDC_CLIENT_SECRET=${kc_cliente_portal}
+      WG_IP=${wg_ip_nube}
+  - path: /opt/portal/blob.env
+    content: |
+      CUENTA=${cuenta_almacenamiento}
+      CONTENEDOR=${contenedor}
+
+  # --- Scripts de operación ---
+  - path: /usr/local/bin/nexo-arrancar-portal
+    permissions: "0755"
+    encoding: b64
+    content: ${arrancar}
+  - path: /usr/local/bin/nexo-respaldo-blob
+    permissions: "0755"
+    encoding: b64
+    content: ${respaldo}
+  - path: /usr/local/bin/nexo-restaurar-blob
+    permissions: "0755"
+    encoding: b64
+    content: ${restaurar}
+  - path: /etc/cron.d/nexo-respaldo
+    content: |
+      0 * * * * root /usr/local/bin/nexo-respaldo-blob >> /var/log/nexo-respaldo.log 2>&1
+
+  # --- Monitoreo: autorregistro en el Zabbix de Huatusco a través del túnel ---
+  - path: /opt/portal/zabbix_agent2.conf
+    content: |
+      PidFile=/run/zabbix/zabbix_agent2.pid
+      LogFile=/var/log/zabbix/zabbix_agent2.log
+      LogFileSize=1
+      ControlSocket=/run/zabbix/agent.sock
+      Include=/etc/zabbix/zabbix_agent2.d/plugins.d/*.conf
+      Server=${ip_monitoreo}
+      ServerActive=${ip_monitoreo}
+      Hostname=nube-portal01
+      HostMetadata=nexo-nube sede=Nube
+
+runcmd:
+  # La VM B2ats_v2 tiene 1 GB de RAM: 2 GB de swap evitan que PostgreSQL o la compilación de la imagen se queden sin memoria
+  - "[ -f /swapfile ] || (fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab)"
+  - swapon -a
+  - systemctl daemon-reload
+  - systemctl enable --now wg-quick@wg0
+  - systemctl enable --now docker
+  # Agente Zabbix 2 (repositorio oficial de Zabbix 7.0 para Ubuntu 24.04)
+  - curl -fsSLo /tmp/zabbix-release.deb https://repo.zabbix.com/zabbix/7.0/ubuntu/pool/main/z/zabbix-release/zabbix-release_latest_7.0+ubuntu24.04_all.deb
+  - dpkg -i /tmp/zabbix-release.deb && apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q zabbix-agent2
+  - cp /opt/portal/zabbix_agent2.conf /etc/zabbix/zabbix_agent2.conf
+  - systemctl enable zabbix-agent2
+  - systemctl restart zabbix-agent2
+  - /usr/local/bin/nexo-arrancar-portal
+  - sleep 60 && /usr/local/bin/nexo-respaldo-blob >> /var/log/nexo-respaldo.log 2>&1 || true

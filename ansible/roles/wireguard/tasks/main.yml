@@ -1,0 +1,36 @@
+# Extremo del túnel sitio-a-nube en Xalapa. Las llaves las genera OpenTofu y las deja en
+# .secrets/wg-lab.json (no versionado). Si la nube aún no existe, el rol se omite.
+- name: Leer parámetros del túnel generados por OpenTofu
+  ansible.builtin.set_fact:
+    wg: "{{ lookup('ansible.builtin.file', '/vagrant/.secrets/wg-lab.json', errors='ignore') | default('', true) }}"
+  no_log: true
+
+- name: Configurar WireGuard
+  when: wg | length > 0
+  block:
+    - name: Paquetes de WireGuard
+      ansible.builtin.apt:
+        name: [wireguard, wireguard-tools, iptables]
+        state: present
+
+    - name: Reenvío de paquetes (el laboratorio sale a la nube por aquí)
+      ansible.posix.sysctl:
+        name: net.ipv4.ip_forward
+        value: "1"
+        sysctl_set: true
+        state: present
+
+    - name: Configuración del túnel wg0
+      ansible.builtin.template:
+        src: wg0.conf.j2
+        dest: /etc/wireguard/wg0.conf
+        mode: "0600"
+      vars:
+        wgc: "{{ wg | from_json }}"
+      notify: Reiniciar wireguard
+
+    - name: Túnel habilitado al arranque
+      ansible.builtin.service:
+        name: wg-quick@wg0
+        state: started
+        enabled: true

@@ -1,0 +1,14 @@
+# {{ ansible_managed }}
+[Interface]
+Address = {{ wgc.ip_lab }}/24
+PrivateKey = {{ wgc.llave_privada_lab }}
+# Docker pone la cadena FORWARD en DROP; se permite explícitamente el tránsito laboratorio <-> nube
+PostUp = iptables -I DOCKER-USER -i wg0 -j ACCEPT; iptables -I DOCKER-USER -o wg0 -j ACCEPT
+PostDown = iptables -D DOCKER-USER -i wg0 -j ACCEPT; iptables -D DOCKER-USER -o wg0 -j ACCEPT
+
+[Peer]
+# Portal de trazabilidad en Azure
+PublicKey = {{ wgc.llave_publica_nube }}
+Endpoint = {{ wgc.endpoint }}
+AllowedIPs = {{ wg_red }}, {{ nube_red }}
+PersistentKeepalive = 25
