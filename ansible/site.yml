@@ -1,0 +1,38 @@
+# Configuración completa del laboratorio. Idempotente: ejecutarlo N veces deja el mismo estado.
+# El orden de los plays respeta las dependencias entre servicios:
+#   base -> directorio/DNS/SSO -> correo/NAS -> Windows -> monitoreo (al final, cuando todos los nodos existen)
+
+- name: Base común de los nodos Linux
+  hosts: linux
+  become: true
+  vars_files: [/vagrant/.secrets/secrets.yml]
+  roles: [base, docker]
+
+- name: Xalapa — DNS interno, directorio LDAP, Keycloak y gateway WireGuard
+  hosts: directorio
+  become: true
+  vars_files: [/vagrant/.secrets/secrets.yml]
+  roles: [wireguard, ldap, keycloak]
+
+- name: Coatepec — correo, RAID5, NAS y respaldos
+  hosts: correo_nas
+  become: true
+  vars_files: [/vagrant/.secrets/secrets.yml]
+  roles: [raid_nas, correo, respaldos]
+
+- name: Xalapa — zona DNS (necesita la llave DKIM publicada por Coatepec)
+  hosts: directorio
+  become: true
+  vars_files: [/vagrant/.secrets/secrets.yml]
+  roles: [dns]
+
+- name: Córdoba — Windows Server 2025
+  hosts: windows
+  vars_files: [/vagrant/.secrets/secrets.yml]
+  roles: [windows]
+
+- name: Huatusco — monitoreo Zabbix y cliente Linux del NAS
+  hosts: monitoreo
+  become: true
+  vars_files: [/vagrant/.secrets/secrets.yml]
+  roles: [cliente_nas, zabbix]
