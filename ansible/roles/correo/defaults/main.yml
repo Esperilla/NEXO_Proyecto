@@ -1,0 +1,10 @@
+correo_imagen: ghcr.io/docker-mailserver/docker-mailserver:15.1.0
+correo_dir: /opt/nexo/correo
+correo_selector_dkim: mail
+
+# Buzones creados por código (contraseña común de laboratorio en .secrets: secreto_buzones)
+correo_buzones: [alertas, soporte, auditor.prueba, rsolis, imendoza, dmarc]
+
+# Webmail Roundcube (http://<coa-srv01>:8081)
+correo_webmail_imagen: roundcube/roundcubemail:1.7.7-apache
+correo_webmail_puerto: 8081

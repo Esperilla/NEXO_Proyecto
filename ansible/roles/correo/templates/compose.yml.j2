@@ -1,0 +1,55 @@
+# {{ ansible_managed }}
+services:
+  mailserver:
+    image: {{ correo_imagen }}
+    container_name: mailserver
+    hostname: mail.{{ lab_dominio }}
+    restart: unless-stopped
+    ports:
+      - "25:25"
+      - "143:143"
+      - "587:587"
+      - "993:993"
+    dns:
+      - {{ ip_dns }}
+    environment:
+      OVERRIDE_HOSTNAME: mail.{{ lab_dominio }}
+      ENABLE_OPENDKIM: "1"
+      ENABLE_OPENDMARC: "1"
+      ENABLE_POLICYD_SPF: "1"
+      ENABLE_RSPAMD: "0"
+      ENABLE_AMAVIS: "0"
+      ENABLE_SPAMASSASSIN: "0"
+      ENABLE_CLAMAV: "0"
+      ENABLE_FAIL2BAN: "0"
+      ENABLE_POSTGREY: "0"
+      SPOOF_PROTECTION: "0"
+      SSL_TYPE: ""
+      PERMIT_DOCKER: none
+      LOG_LEVEL: info
+    mem_limit: 512m
+    volumes:
+      - ./dms/mail-data/:/var/mail/
+      - ./dms/mail-state/:/var/mail-state/
+      - ./dms/mail-logs/:/var/log/mail/
+      - ./dms/config/:/tmp/docker-mailserver/
+      - /etc/localtime:/etc/localtime:ro
+
+  # Webmail (solo dentro del laboratorio). Habla con el servidor por la red interna de Docker:
+  # IMAP 143 y envío autenticado por 587 con la misma cuenta del buzón.
+  roundcube:
+    image: {{ correo_webmail_imagen }}
+    container_name: roundcube
+    restart: unless-stopped
+    depends_on: [mailserver]
+    ports:
+      - "{{ correo_webmail_puerto }}:80"
+    environment:
+      ROUNDCUBEMAIL_DEFAULT_HOST: mailserver
+      ROUNDCUBEMAIL_DEFAULT_PORT: "143"
+      ROUNDCUBEMAIL_SMTP_SERVER: mailserver
+      ROUNDCUBEMAIL_SMTP_PORT: "587"
+      ROUNDCUBEMAIL_SKIN: elastic
+    mem_limit: 192m
+    volumes:
+      - ./roundcube/:/var/roundcube/config/
