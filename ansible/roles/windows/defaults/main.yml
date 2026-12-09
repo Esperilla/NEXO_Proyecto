@@ -1,0 +1,4 @@
+zabbix_version: "7.0.22"
+zabbix_msi_url: "https://cdn.zabbix.com/zabbix/binaries/stable/7.0/{{ zabbix_version }}/zabbix_agent2-{{ zabbix_version }}-windows-amd64-openssl.msi"
+win_nas_recurso: calidad
+win_nas_letra: "Z:"

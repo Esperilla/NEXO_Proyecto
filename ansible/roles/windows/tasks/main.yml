@@ -1,0 +1,160 @@
+# Nodo Windows Server 2025 de la sede Córdoba
+- name: Nombre del equipo según el inventario
+  ansible.windows.win_hostname:
+    name: "{{ inventory_hostname }}"
+  register: nombre_win
+
+- name: Reiniciar si el cambio de nombre lo requiere
+  ansible.windows.win_reboot:
+    reboot_timeout: 900
+  when: nombre_win.reboot_required
+
+- name: Permitir ping (ICMPv4) para diagnóstico
+  community.windows.win_firewall_rule:
+    name: NEXO ICMPv4
+    protocol: icmpv4
+    icmp_type_code: ["8:*"]
+    direction: in
+    action: allow
+    state: present
+    enabled: true
+
+- name: Permitir el agente Zabbix (10050) desde Huatusco
+  community.windows.win_firewall_rule:
+    name: NEXO Zabbix agent
+    localport: "10050"
+    protocol: tcp
+    remoteip: "{{ ip_monitoreo }}"
+    direction: in
+    action: allow
+    state: present
+    enabled: true
+
+- name: Rutas persistentes hacia la nube por el túnel de Xalapa
+  ansible.windows.win_powershell:
+    script: |
+      param($Redes, $Gateway)
+      $Ansible.Changed = $false
+      foreach ($red in $Redes) {
+        $ruta = Get-NetRoute -DestinationPrefix $red -ErrorAction SilentlyContinue | Where-Object NextHop -eq $Gateway
+        if (-not $ruta) {
+          $if = (Get-NetIPAddress -IPAddress '{{ ansible_host }}').InterfaceIndex
+          New-NetRoute -DestinationPrefix $red -NextHop $Gateway -InterfaceIndex $if -PolicyStore PersistentStore | Out-Null
+          New-NetRoute -DestinationPrefix $red -NextHop $Gateway -InterfaceIndex $if -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Out-Null
+          $Ansible.Changed = $true
+        }
+      }
+    parameters:
+      Redes: ["{{ nube_red }}", "{{ wg_red }}"]
+      Gateway: "{{ gateway_nube }}"
+
+- name: Directorio de descargas
+  ansible.windows.win_file:
+    path: C:\nexo
+    state: directory
+
+- name: ¿Está instalado el agente Zabbix 2?
+  ansible.windows.win_stat:
+    path: C:\Program Files\Zabbix Agent 2\zabbix_agent2.exe
+  register: agente_zbx
+
+- name: Descargar el agente Zabbix 2 (solo si no está instalado)
+  ansible.windows.win_get_url:
+    url: "{{ zabbix_msi_url }}"
+    dest: C:\nexo\zabbix_agent2.msi
+    force: false
+  register: descarga_zbx
+  retries: 3
+  delay: 10
+  until: descarga_zbx is succeeded
+  when: not agente_zbx.stat.exists
+
+- name: Instalar el agente Zabbix 2 con autorregistro activo
+  when: not agente_zbx.stat.exists
+  ansible.windows.win_package:
+    path: C:\nexo\zabbix_agent2.msi
+    creates_path: C:\Program Files\Zabbix Agent 2\zabbix_agent2.exe
+    arguments: >-
+      SERVER={{ ip_monitoreo }} SERVERACTIVE={{ ip_monitoreo }}
+      HOSTNAME={{ inventory_hostname }} HOSTMETADATA=nexo-windows
+      ENABLEPATH=1 /qn
+    state: present
+
+- name: Servicio del agente en ejecución
+  ansible.windows.win_service:
+    name: Zabbix Agent 2
+    start_mode: auto
+    state: started
+
+
+# --- Cliente Windows del NAS ---
+# New-SmbGlobalMapping necesita una sesión con almacén de credenciales: por WinRM falla
+# ("A specified logon session does not exist"), incluso con become SYSTEM. Por eso el mapeo lo hace
+# una tarea programada que corre como SYSTEM al arrancar (y que Ansible dispara cuando hace falta).
+# El usuario va calificado con el grupo de trabajo de Samba: sin él, Windows Server 2025 falla con 0xC000005F.
+- name: Carpeta privada para el script del NAS (solo SYSTEM y Administradores)
+  ansible.windows.win_file:
+    path: C:\nexo\privado
+    state: directory
+
+- name: Quitar herencia de permisos de la carpeta privada
+  ansible.windows.win_acl_inheritance:
+    path: C:\nexo\privado
+    state: absent
+    reorganize: false
+
+- name: Permisos de la carpeta privada
+  ansible.windows.win_acl:
+    path: C:\nexo\privado
+    user: "{{ item }}"
+    rights: FullControl
+    type: allow
+    state: present
+  loop: [SYSTEM, Administrators]
+
+- name: Script que monta el recurso del área en {{ win_nas_letra }}
+  ansible.windows.win_copy:
+    dest: C:\nexo\privado\montar-nas.ps1
+    content: |
+      $ruta = '\\{{ ip_nas }}\{{ win_nas_recurso }}'
+      $existe = Get-SmbGlobalMapping -RemotePath $ruta -ErrorAction SilentlyContinue
+      if ($existe -and $existe.Status -eq 'OK') { exit 0 }
+      if ($existe) { Remove-SmbGlobalMapping -RemotePath $ruta -Force }
+      $cred = [pscredential]::new('SIERRAVERDE\u-{{ win_nas_recurso }}', (ConvertTo-SecureString '{{ secreto_nas }}' -AsPlainText -Force))
+      New-SmbGlobalMapping -RemotePath $ruta -LocalPath '{{ win_nas_letra }}' -Credential $cred -Persistent $true -ErrorAction Stop
+  no_log: true
+  register: script_nas
+
+- name: Tarea programada que monta el NAS al arrancar (como SYSTEM)
+  community.windows.win_scheduled_task:
+    name: NEXO-Montar-NAS
+    description: Monta el recurso del NAS de Coatepec (gestionado por Ansible)
+    actions:
+      - path: powershell.exe
+        arguments: -NoProfile -ExecutionPolicy Bypass -File C:\nexo\privado\montar-nas.ps1
+    triggers:
+      - type: boot
+        delay: PT1M
+    username: SYSTEM
+    run_level: highest
+    state: present
+    enabled: true
+  register: tarea_nas
+
+- name: ¿Está montado el NAS?
+  ansible.windows.win_powershell:
+    script: |
+      $m = Get-SmbGlobalMapping -RemotePath '\\{{ ip_nas }}\{{ win_nas_recurso }}' -ErrorAction SilentlyContinue
+      $Ansible.Result = [bool]$m
+      $Ansible.Changed = $false
+  register: nas_montado
+
+- name: Montar ahora (ejecuta la tarea programada)
+  ansible.windows.win_powershell:
+    script: |
+      Start-ScheduledTask -TaskName NEXO-Montar-NAS
+      $limite = (Get-Date).AddSeconds(60)
+      do { Start-Sleep 3; $m = Get-SmbGlobalMapping -RemotePath '\\{{ ip_nas }}\{{ win_nas_recurso }}' -ErrorAction SilentlyContinue }
+      until ($m -or (Get-Date) -gt $limite)
+      if (-not $m) { throw 'El NAS no se montó; revisa el historial de la tarea NEXO-Montar-NAS' }
+  when: not nas_montado.result or script_nas is changed
