@@ -1,0 +1,13 @@
+// {{ ansible_managed }}
+acl nexo { 127.0.0.0/8; {{ lab_red }}; {{ nube_red }}; {{ wg_red }}; 172.16.0.0/12; };
+
+options {
+    directory "/var/cache/bind";
+    listen-on { any; };
+    listen-on-v6 { none; };
+    allow-query { nexo; };
+    recursion yes;
+    allow-recursion { nexo; };
+    forwarders { 1.1.1.1; 8.8.8.8; };
+    dnssec-validation auto;
+};

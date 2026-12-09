@@ -1,0 +1,16 @@
+@               IN NS    xal-dc01.{{ lab_dominio }}.
+@               IN MX 10 mail.{{ lab_dominio }}.
+@               IN TXT   "v=spf1 ip4:{{ ip_correo }} mx -all"
+_dmarc          IN TXT   "v=DMARC1; p=quarantine; rua=mailto:dmarc@{{ lab_dominio }}; adkim=s; aspf=s; pct=100"
+{% if dkim_publica | length > 0 %}
+mail._domainkey IN TXT   ( {% for i in range(0, dkim_publica | length, 200) %}"{{ dkim_publica[i:i + 200] }}" {% endfor %})
+{% endif %}
+{% for h in groups['linux'] + groups['windows'] %}
+{{ h }}{{ ' ' * (15 - h | length) }} IN A     {{ hostvars[h].ansible_host }}
+{% endfor %}
+mail            IN A     {{ ip_correo }}
+nas             IN A     {{ ip_nas }}
+ldap            IN A     {{ ip_ldap }}
+sso             IN A     {{ ip_sso }}
+zabbix          IN A     {{ ip_monitoreo }}
+portal-wg       IN A     {{ ip_portal_wg }}

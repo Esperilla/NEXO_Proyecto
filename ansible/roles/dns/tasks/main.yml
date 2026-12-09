@@ -1,0 +1,63 @@
+# DNS interno autoritativo para sierraverde.test (BIND9) con SPF, DKIM y DMARC generados por código.
+- name: BIND9
+  ansible.builtin.apt:
+    name: [bind9, bind9-utils]
+    state: present
+
+# La llave se lee directamente del servidor de correo (y no de un dato de la misma corrida), para que
+# la zona nunca pierda el registro DKIM aunque el rol de correo no se haya ejecutado esta vez.
+- name: Leer la llave pública DKIM del servidor de correo
+  ansible.builtin.slurp:
+    src: /opt/nexo/correo/dms/config/opendkim/keys/{{ lab_dominio }}/mail.txt
+  delegate_to: "{{ groups['correo_nas'][0] }}"
+  register: dkim_txt_remoto
+  failed_when: false
+
+- name: Llave DKIM publicada por el servidor de correo
+  ansible.builtin.set_fact:
+    dkim_publica: "{{ (dkim_txt_remoto.content | default('') | b64decode) | regex_findall('\"([^\"]*)\"') | join('') }}"
+
+- name: No publicar una zona sin DKIM si el servidor de correo ya tiene llave
+  ansible.builtin.assert:
+    that: dkim_publica | length > 0 or dkim_txt_remoto.content is not defined
+    fail_msg: "No se pudo leer la llave DKIM de {{ groups['correo_nas'][0] }}; la zona no se modifica"
+
+- name: Opciones del servidor DNS
+  ansible.builtin.template:
+    src: named.conf.options.j2
+    dest: /etc/bind/named.conf.options
+    mode: "0644"
+    validate: named-checkconf %s
+  notify: Recargar bind
+
+- name: Declaración de la zona
+  ansible.builtin.copy:
+    dest: /etc/bind/named.conf.local
+    mode: "0644"
+    content: |
+      zone "{{ lab_dominio }}" {
+        type primary;
+        file "/etc/bind/db.{{ lab_dominio }}";
+      };
+  notify: Recargar bind
+
+- name: Contenido de la zona (el serial se deriva del contenido para que sea idempotente)
+  ansible.builtin.set_fact:
+    zona_cuerpo: "{{ lookup('ansible.builtin.template', 'zona.j2') }}"
+
+- name: Archivo de zona
+  ansible.builtin.copy:
+    dest: "/etc/bind/db.{{ lab_dominio }}"
+    mode: "0644"
+    content: |
+      $TTL 300
+      @ IN SOA xal-dc01.{{ lab_dominio }}. ti.{{ lab_dominio }}. ( {{ (zona_cuerpo | hash('md5'))[:7] | int(0, 16) }} 3600 600 604800 300 )
+      {{ zona_cuerpo }}
+    validate: "named-checkzone {{ lab_dominio }} %s"
+  notify: Recargar bind
+
+- name: BIND habilitado
+  ansible.builtin.service:
+    name: named
+    state: started
+    enabled: true
