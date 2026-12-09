@@ -1,0 +1,7 @@
+raid_dispositivo: /dev/md0
+raid_nivel: 5
+raid_tam_disco: "2.00 GB"     # así reporta Ansible los discos extra de 2GB
+nas_montaje: /srv/nas
+
+# Un recurso compartido por área; cada área tiene su grupo y su usuario Samba
+nas_areas: [produccion, calidad, comercial, ti]
