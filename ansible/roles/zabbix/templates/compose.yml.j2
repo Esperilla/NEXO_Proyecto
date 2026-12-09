@@ -1,0 +1,51 @@
+# {{ ansible_managed }}
+services:
+  zabbix-db:
+    image: postgres:16-alpine
+    container_name: zabbix-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: zabbix
+      POSTGRES_DB: zabbix
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+    mem_limit: 384m
+    volumes:
+      - zabbix_db:/var/lib/postgresql/data
+
+  zabbix-server:
+    image: zabbix/zabbix-server-pgsql:{{ zabbix_tag }}
+    container_name: zabbix-server
+    restart: unless-stopped
+    depends_on: [zabbix-db]
+    environment:
+      DB_SERVER_HOST: zabbix-db
+      POSTGRES_USER: zabbix
+      POSTGRES_DB: zabbix
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+      ZBX_STARTPOLLERS: "3"
+      ZBX_CACHESIZE: 32M
+    mem_limit: 384m
+    ports:
+      - "10051:10051"
+
+  zabbix-web:
+    image: zabbix/zabbix-web-nginx-pgsql:{{ zabbix_tag }}
+    container_name: zabbix-web
+    restart: unless-stopped
+    depends_on: [zabbix-server]
+    environment:
+      ZBX_SERVER_HOST: zabbix-server
+      DB_SERVER_HOST: zabbix-db
+      POSTGRES_USER: zabbix
+      POSTGRES_DB: zabbix
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+      PHP_TZ: America/Mexico_City
+      ZBX_SERVER_NAME: "NEXO Sierra Verde"
+    mem_limit: 256m
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./certs:/etc/zabbix/web/certs:ro
+
+volumes:
+  zabbix_db:

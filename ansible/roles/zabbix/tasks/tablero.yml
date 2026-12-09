@@ -1,0 +1,63 @@
+# Tablero "NEXO Sierra Verde" creado por código.
+# El widget "Host availability" de fábrica cuenta solo agentes PASIVOS; nuestros agentes son ACTIVOS
+# (más seguros: el servidor no abre conexiones hacia los nodos), así que se configura con
+# interface_type=5 (Zabbix agent, active checks) para mostrar los hosts en verde.
+- name: Sesión en la API para el tablero
+  ansible.builtin.uri:
+    url: "{{ zabbix_web_url }}/api_jsonrpc.php"
+    method: POST
+    body_format: json
+    body: { jsonrpc: "2.0", method: user.login, params: { username: Admin, password: "{{ secreto_zabbix_admin }}" }, id: 1 }
+  register: zbx_sesion
+  no_log: true
+
+- name: ¿Existe el tablero NEXO?
+  ansible.builtin.uri:
+    url: "{{ zabbix_web_url }}/api_jsonrpc.php"
+    method: POST
+    body_format: json
+    headers: { Authorization: "Bearer {{ zbx_sesion.json.result }}" }
+    body: { jsonrpc: "2.0", method: dashboard.get, params: { output: [dashboardid], filter: { name: "NEXO Sierra Verde" } }, id: 2 }
+  register: zbx_tablero
+
+- name: Crear el tablero NEXO Sierra Verde
+  ansible.builtin.uri:
+    url: "{{ zabbix_web_url }}/api_jsonrpc.php"
+    method: POST
+    body_format: json
+    headers: { Authorization: "Bearer {{ zbx_sesion.json.result }}" }
+    body:
+      jsonrpc: "2.0"
+      method: dashboard.create
+      id: 3
+      params:
+        name: NEXO Sierra Verde
+        private: 0
+        display_period: 30
+        auto_start: 1
+        pages:
+          - widgets:
+              - type: hostavail
+                name: Disponibilidad de los nodos (agente activo)
+                x: 0
+                y: 0
+                width: 36
+                height: 3
+                fields:
+                  - { type: 0, name: interface_type, value: 5 }
+              - type: problemsbysv
+                name: Problemas por severidad
+                x: 36
+                y: 0
+                width: 36
+                height: 3
+              - type: problems
+                name: Problemas actuales
+                x: 0
+                y: 3
+                width: 72
+                height: 5
+  register: zbx_tablero_nuevo
+  changed_when: true
+  failed_when: zbx_tablero_nuevo.json.error is defined
+  when: zbx_tablero.json.result | length == 0

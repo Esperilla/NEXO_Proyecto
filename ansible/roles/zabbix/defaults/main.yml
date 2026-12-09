@@ -1,0 +1,30 @@
+zabbix_tag: alpine-7.0.22
+zabbix_dir: /opt/nexo/zabbix
+zabbix_web_url: "http://{{ ip_monitoreo }}:8080"
+
+# Servicios críticos por sede: si el puerto deja de escuchar, se dispara una alerta por correo.
+# La clave es el valor "sede" que el agente envía en su metadato de autorregistro.
+zabbix_servicios:
+  Xalapa:
+    - { puerto: 53,   nombre: "DNS (BIND)" }
+    - { puerto: 389,  nombre: "Directorio LDAP" }
+    - { puerto: 8080, nombre: "Keycloak SSO" }
+  Coatepec:
+    - { puerto: 25,  nombre: "Correo SMTP" }
+    - { puerto: 993, nombre: "Correo IMAPS" }
+    - { puerto: 445, nombre: "NAS Samba" }
+    - { puerto: 8081, nombre: "Webmail Roundcube" }
+  Huatusco:
+    - { puerto: 10051, nombre: "Servidor Zabbix" }
+  Nube:
+    - { puerto: 443,  nombre: "Portal de trazabilidad HTTPS" }
+    - { puerto: 5432, nombre: "Base de datos de trazabilidad" }
+
+# Consultas DNS reales contra Xalapa (no basta con que el puerto 53 escuche: el simulacro del 2026-12-04
+# mostró que BIND puede seguir arriba con la zona rota). Alerta si la respuesta no contiene "espera"
+# o si la consulta falla (el ítem queda "no soportado" y deja de recibir datos: nodata de 90 s).
+zabbix_dns_consultas:
+  - { nombre: "{{ lab_dominio }}", tipo: SOA, espera: "xal-dc01", etiqueta: "Zona DNS {{ lab_dominio }}" }
+  - { nombre: "mail._domainkey.{{ lab_dominio }}", tipo: TXT, espera: "v=DKIM1", etiqueta: "Registro DKIM" }
+  - { nombre: "_dmarc.{{ lab_dominio }}", tipo: TXT, espera: "v=DMARC1", etiqueta: "Registro DMARC" }
+  - { nombre: "{{ lab_dominio }}", tipo: TXT, espera: "v=spf1", etiqueta: "Registro SPF" }

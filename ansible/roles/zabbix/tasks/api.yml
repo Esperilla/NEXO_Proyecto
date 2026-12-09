@@ -1,0 +1,162 @@
+# Todo lo que normalmente se hace "a mano" en la interfaz de Zabbix, expresado como código.
+- name: Configuración de Zabbix vía API
+  vars:
+    ansible_network_os: community.zabbix.zabbix
+    ansible_connection: httpapi
+    ansible_httpapi_port: 8080
+    ansible_httpapi_use_ssl: false
+    ansible_httpapi_validate_certs: false
+    ansible_zabbix_url_path: ""
+    ansible_user: Admin
+    ansible_httpapi_pass: "{{ secreto_zabbix_admin }}"
+  block:
+    - name: Quitar el host de fábrica "Zabbix server" (apunta a 127.0.0.1 dentro del contenedor y siempre sale en rojo)
+      community.zabbix.zabbix_host:
+        host_name: Zabbix server
+        state: absent
+
+    - name: Grupos de hosts por plano
+      community.zabbix.zabbix_group:
+        host_groups: [NEXO Linux, NEXO Windows, NEXO Nube]
+        state: present
+
+    # La importación de Zabbix siempre reporta "changed"; para que sea idempotente solo se importa
+    # si la definición cambió (ver main.yml) o si las plantillas aún no existen.
+    - name: ¿Existen las plantillas NEXO?
+      community.zabbix.zabbix_template_info:
+        template_name: NEXO Xalapa
+        format: none
+      register: plantilla_existente
+      failed_when: false
+
+    - name: Importar plantillas NEXO (servicios críticos por sede y estado del RAID)
+      community.zabbix.zabbix_template:
+        template_json: "{{ lookup('ansible.builtin.template', 'plantillas.json.j2') | from_json }}"
+        state: present
+      when: plantillas_archivo is changed or plantilla_existente.template_id is not defined
+
+    - name: Tipo de medio de correo hacia el servidor de Coatepec
+      community.zabbix.zabbix_mediatype:
+        name: Correo NEXO
+        type: email
+        smtp_server: "{{ ip_correo }}"
+        smtp_server_port: 25
+        smtp_helo: "{{ lab_dominio }}"
+        smtp_email: "alertas@{{ lab_dominio }}"
+        smtp_security: None
+        smtp_authentication: false
+        message_format: plaintext
+        message_templates:
+          - eventsource: triggers
+            recovery: operations
+            subject: "[NEXO] PROBLEMA ({EVENT.SEVERITY}): {EVENT.NAME}"
+            body: "Problema iniciado {EVENT.DATE} {EVENT.TIME}\nHost: {HOST.NAME}\nSeveridad: {EVENT.SEVERITY}\nDato: {ITEM.NAME} = {ITEM.VALUE}\nID: {EVENT.ID}"
+          - eventsource: triggers
+            recovery: recovery_operations
+            subject: "[NEXO] RESUELTO: {EVENT.NAME}"
+            body: "Resuelto {EVENT.RECOVERY.DATE} {EVENT.RECOVERY.TIME} tras {EVENT.DURATION}\nHost: {HOST.NAME}"
+        state: present
+
+    - name: Usuario de soporte que recibe las alertas por correo
+      community.zabbix.zabbix_user:
+        username: soporte.ti
+        name: Soporte
+        surname: TI
+        usrgrps: [Zabbix administrators]
+        role_name: Super admin role
+        passwd: "{{ secreto_zabbix_admin }}"
+        override_passwd: false
+        user_medias:
+          - mediatype: Correo NEXO
+            sendto: "soporte@{{ lab_dominio }}"
+            period: 1-7,00:00-24:00
+            severity: { not_classified: false, information: false, warning: true, average: true, high: true, disaster: true }
+            active: true
+        state: present
+      no_log: true
+
+    - name: Acción que envía las alertas por correo
+      community.zabbix.zabbix_action:
+        name: NEXO alertas por correo
+        event_source: trigger
+        status: enabled
+        esc_period: 1h
+        conditions:
+          - type: trigger_severity
+            operator: ">="
+            value: Warning
+        operations:
+          - type: send_message
+            media_type: Correo NEXO
+            send_to_users: [soporte.ti]
+        recovery_operations:
+          - type: send_message
+            media_type: Correo NEXO
+            send_to_users: [soporte.ti]
+        state: present
+
+    - name: Autorregistro de nodos Linux (incluye plantilla de su sede)
+      community.zabbix.zabbix_action:
+        name: "NEXO autorregistro {{ item }}"
+        event_source: auto_registration
+        status: enabled
+        esc_period: 1h
+        conditions:
+          - type: host_metadata
+            operator: like
+            value: "sede={{ item }}"
+        operations:
+          - type: add_host
+          - type: add_to_host_group
+            host_groups: ["{{ 'NEXO Nube' if item == 'Nube' else 'NEXO Linux' }}"]
+          - type: link_to_template
+            templates: "{{ ['Linux by Zabbix agent active'] + (['NEXO ' ~ item] if item in zabbix_servicios else []) }}"
+        state: present
+      loop: [Xalapa, Coatepec, Huatusco, Nube]
+
+    - name: Autorregistro del nodo Windows
+      community.zabbix.zabbix_action:
+        name: NEXO autorregistro Windows
+        event_source: auto_registration
+        status: enabled
+        esc_period: 1h
+        conditions:
+          - type: host_metadata
+            operator: like
+            value: nexo-windows
+        operations:
+          - type: add_host
+          - type: add_to_host_group
+            host_groups: [NEXO Windows]
+          - type: link_to_template
+            templates: [Windows by Zabbix agent active]
+        state: present
+
+    - name: Usuario de prueba del directorio (mismo nombre que en LDAP/Keycloak) para el SSO
+      community.zabbix.zabbix_user:
+        username: auditor.prueba
+        name: Auditor
+        surname: Prueba
+        usrgrps: [Zabbix administrators]
+        role_name: Super admin role
+        passwd: "{{ secreto_usuario_prueba }}"
+        override_passwd: false
+        state: present
+      no_log: true
+
+    - name: Directorio SAML (Keycloak) para inicio de sesión único
+      community.zabbix.zabbix_user_directory:
+        name: Keycloak Sierra Verde
+        idp_type: saml
+        idp_entityid: "http://{{ ip_sso }}:8080/realms/sierraverde"
+        sso_url: "http://{{ ip_sso }}:8080/realms/sierraverde/protocol/saml"
+        slo_url: "http://{{ ip_sso }}:8080/realms/sierraverde/protocol/saml"
+        sp_entityid: zabbix
+        username_attribute: username
+        nameid_format: "urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified"
+        state: present
+
+    - name: Habilitar autenticación SAML
+      community.zabbix.zabbix_authentication:
+        saml_auth_enabled: true
+        saml_case_sensitive: false
