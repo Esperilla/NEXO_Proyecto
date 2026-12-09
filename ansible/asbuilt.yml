@@ -1,0 +1,27 @@
+# Genera docs/asbuilt.md (ficha técnica as-built) a partir de los datos reales de los nodos.
+# Uso (desde el anfitrión): vagrant ssh hua-mon01 -c "bash /vagrant/scripts/ejecutar-ansible.sh asbuilt.yml"
+- name: Recolectar datos de los nodos
+  hosts: linux:windows
+  gather_facts: true
+  vars_files: [/vagrant/.secrets/secrets.yml]
+  tasks:
+    - name: Contenedores en ejecución
+      ansible.builtin.command: docker ps --format '{{ "{{" }}.Names{{ "}}" }} ({{ "{{" }}.Image{{ "}}" }})'
+      register: contenedores
+      changed_when: false
+      failed_when: false
+      become: true
+      when: inventory_hostname in groups['linux']
+
+- name: Escribir la ficha as-built
+  hosts: localhost
+  gather_facts: false
+  vars:
+    nube: "{{ lookup('ansible.builtin.file', '/vagrant/.secrets/nube.json', errors='ignore') | default('{}', true) | from_json }}"
+    env_nube: "{{ lookup('ansible.builtin.file', '/vagrant/.env', errors='ignore') | default('', true) }}"
+  tasks:
+    - name: Ficha técnica
+      ansible.builtin.template:
+        src: templates/asbuilt.md.j2
+        dest: /vagrant/docs/asbuilt.md
+        mode: "0644"

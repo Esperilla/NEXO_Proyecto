@@ -1,0 +1,66 @@
+# Ficha técnica as-built — NEXO como Código
+
+> Generada automáticamente por `ansible/asbuilt.yml` el {{ lookup('pipe', 'date "+%Y-%m-%d %H:%M"') }}.
+> No editar a mano: refleja el estado real de los nodos al momento de generarla.
+
+## Nodos del laboratorio
+
+| Nodo | Sede | Rol | SO | Kernel/versión | vCPU | RAM (MB) | IP |
+|---|---|---|---|---|---|---|---|
+{% for h in groups['linux'] + groups['windows'] %}
+{% set f = hostvars[h] %}
+| `{{ h }}` | {{ f.sede }} | {{ f.rol }} | {{ f.ansible_distribution | default('?') }} {{ f.ansible_distribution_version | default('') }} | {{ f.ansible_kernel | default('-') }} | {{ f.ansible_processor_vcpus | default(f.ansible_processor_count | default('-')) }} | {{ f.ansible_memtotal_mb | default('-') }} | {{ f.ansible_host }} |
+{% endfor %}
+
+## Nube pública (Azure, creada con OpenTofu)
+
+{% if nube.url_portal is defined %}
+| Elemento | Valor |
+|---|---|
+| Portal (HTTPS) | {{ nube.url_portal }} |
+| IP pública | {{ nube.ip_publica }} |
+| Región | {{ env_nube | regex_search('NEXO_AZ_REGION=(\\S+)', '\\1') | first | default('-') }} |
+| Tamaño de VM | {{ env_nube | regex_search('NEXO_AZ_VM_SIZE=(\\S+)', '\\1') | first | default('-') }} (Ubuntu 24.04) |
+| Contenedores | portal (Flask/Gunicorn), db (PostgreSQL 17), caddy (HTTPS Let's Encrypt) |
+| Respaldo de objetos | cuenta `{{ nube.cuenta_almacenamiento }}`, contenedor `respaldos` (identidad administrada, retención 30 días) |
+| Túnel | WireGuard 10.10.200.1 (nube) ↔ 10.10.200.2 (xal-dc01), UDP 51820 solo desde la IP del laboratorio |
+{% else %}
+_La nube no está desplegada en este momento._
+{% endif %}
+
+## Contenedores por nodo
+
+{% for h in groups['linux'] %}
+**{{ h }}:** {{ (hostvars[h].contenedores.stdout_lines | default([])) | join(', ') or 'ninguno' }}
+
+{% endfor %}
+## Almacenamiento (coa-srv01)
+
+{% set coa = hostvars[groups['correo_nas'][0]] %}
+| Dispositivo | Tamaño | Montaje |
+|---|---|---|
+{% for m in coa.ansible_mounts | default([]) if m.mount.startswith('/srv') or m.mount == '/' %}
+| {{ m.device }} | {{ (m.size_total / 1024 / 1024 / 1024) | round(1) }} GB | {{ m.mount }} |
+{% endfor %}
+
+## Red
+
+| Red | Uso |
+|---|---|
+| {{ lab_red }} | Laboratorio (host-only VMware) |
+| {{ nube_red }} | VNet Azure |
+| {{ wg_red }} | Túnel WireGuard |
+
+## Servicios y puertos
+
+| Servicio | Nodo | Puerto |
+|---|---|---|
+| DNS BIND | xal-dc01 | 53/udp,tcp |
+| OpenLDAP | xal-dc01 | 389/tcp |
+| Keycloak | xal-dc01 | 8080/tcp |
+| WireGuard | xal-dc01 ↔ Azure | 51820/udp |
+| SMTP / Submission / IMAPS | coa-srv01 | 25, 587, 993/tcp |
+| Samba (NAS) | coa-srv01 | 445/tcp |
+| Zabbix servidor / web | hua-mon01 | 10051 / 8080/tcp |
+| Portal HTTPS | Azure | 443/tcp |
+| PostgreSQL (solo túnel) | Azure 10.10.200.1 | 5432/tcp |
