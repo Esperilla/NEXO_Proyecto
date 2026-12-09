@@ -1,0 +1,23 @@
+# Cliente Linux del NAS de Coatepec (Huatusco monta el área de TI y los respaldos)
+- name: Utilidades CIFS
+  ansible.builtin.apt:
+    name: [cifs-utils]
+    state: present
+
+- name: Credenciales del NAS (solo root)
+  ansible.builtin.copy:
+    dest: /root/.nas-ti
+    mode: "0600"
+    content: |
+      username=u-ti
+      password={{ secreto_nas }}
+  no_log: true
+
+- name: Montar recursos del NAS
+  ansible.posix.mount:
+    path: "/mnt/nas-{{ item }}"
+    src: "//{{ ip_nas }}/{{ item }}"
+    fstype: cifs
+    opts: "credentials=/root/.nas-ti,vers=3.0,_netdev,nofail,x-systemd.automount"
+    state: mounted
+  loop: [ti, respaldos]

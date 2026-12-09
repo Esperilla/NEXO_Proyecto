@@ -1,0 +1,7 @@
+<?php
+// {{ ansible_managed | default('Administrado por Ansible (NEXO como Código)') }}
+// Roundcube incluye todos los *.php de /var/roundcube/config en cada petición: no requiere reinicio.
+$config['product_name'] = 'Correo Sierra Verde';
+// Permite entrar como "soporte" en lugar de "soporte@{{ lab_dominio }}"
+$config['username_domain'] = '{{ lab_dominio }}';
+$config['mail_domain'] = '{{ lab_dominio }}';

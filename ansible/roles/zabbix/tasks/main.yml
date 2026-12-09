@@ -1,0 +1,130 @@
+# Plataforma de monitoreo Zabbix 7.0 LTS en contenedores (servidor + web + PostgreSQL)
+- name: Librerías para el informe de rendimiento (gráficas a partir de k6 y de la API de Zabbix)
+  ansible.builtin.apt:
+    name: [python3-matplotlib, python3-requests]
+    state: present
+
+- name: Directorios de Zabbix
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop: ["{{ zabbix_dir }}", "{{ zabbix_dir }}/certs"]
+
+- name: Certificado del IdP (Keycloak) para validar las aserciones SAML
+  ansible.builtin.slurp:
+    src: /opt/nexo/keycloak/realm.crt
+  delegate_to: "{{ groups['directorio'][0] }}"
+  register: idp_crt
+
+- name: Instalar el certificado del IdP en el frontend de Zabbix
+  ansible.builtin.copy:
+    dest: "{{ zabbix_dir }}/certs/idp.crt"
+    content: "{{ idp_crt.content | b64decode }}"
+    mode: "0644"
+  notify: Reiniciar zabbix web
+
+- name: Variables secretas de los contenedores
+  ansible.builtin.copy:
+    dest: "{{ zabbix_dir }}/.env"
+    mode: "0600"
+    content: |
+      POSTGRES_PASSWORD={{ secreto_zabbix_db }}
+  no_log: true
+
+- name: Definición de los contenedores
+  ansible.builtin.template:
+    src: compose.yml.j2
+    dest: "{{ zabbix_dir }}/compose.yml"
+    mode: "0644"
+
+- name: Zabbix en ejecución
+  community.docker.docker_compose_v2:
+    project_src: "{{ zabbix_dir }}"
+    state: present
+
+- name: Aplicar reinicios pendientes
+  ansible.builtin.meta: flush_handlers
+
+- name: Esperar a que la API de Zabbix responda
+  ansible.builtin.uri:
+    url: "{{ zabbix_web_url }}/api_jsonrpc.php"
+    method: POST
+    body_format: json
+    body: { jsonrpc: "2.0", method: apiinfo.version, params: [], id: 1 }
+  register: zbx_api
+  until: zbx_api.status == 200 and zbx_api.json.result is defined
+  retries: 60
+  delay: 5
+
+- name: ¿La contraseña de Admin ya es la de .secrets?
+  ansible.builtin.uri:
+    url: "{{ zabbix_web_url }}/api_jsonrpc.php"
+    method: POST
+    body_format: json
+    body: { jsonrpc: "2.0", method: user.login, params: { username: Admin, password: "{{ secreto_zabbix_admin }}" }, id: 1 }
+  register: zbx_login
+  no_log: true
+
+- name: Cambiar la contraseña predeterminada de Admin (solo la primera vez)
+  when: zbx_login.json.result is not defined
+  no_log: true
+  block:
+    - name: Sesión con la contraseña de fábrica
+      ansible.builtin.uri:
+        url: "{{ zabbix_web_url }}/api_jsonrpc.php"
+        method: POST
+        body_format: json
+        body: { jsonrpc: "2.0", method: user.login, params: { username: Admin, password: zabbix }, id: 1 }
+      register: zbx_fabrica
+
+    - name: Nueva contraseña
+      ansible.builtin.uri:
+        url: "{{ zabbix_web_url }}/api_jsonrpc.php"
+        method: POST
+        body_format: json
+        headers: { Authorization: "Bearer {{ zbx_fabrica.json.result }}" }
+        body:
+          jsonrpc: "2.0"
+          method: user.update
+          params: { userid: "1", current_passwd: zabbix, passwd: "{{ secreto_zabbix_admin }}" }
+          id: 2
+      register: zbx_cambio
+      changed_when: true
+      failed_when: zbx_cambio.json.error is defined
+
+- name: Definición de las plantillas NEXO (registra si cambió para importarlas solo entonces)
+  ansible.builtin.copy:
+    content: "{{ lookup('ansible.builtin.template', 'plantillas.json.j2') }}"
+    dest: "{{ zabbix_dir }}/plantillas-nexo.json"
+    mode: "0644"
+  register: plantillas_archivo
+
+
+- name: Configuración por API (autorregistro, plantillas, correo, SSO)
+  ansible.builtin.include_tasks: api.yml
+
+# En una construcción desde cero, Windows se autorregistra 1-2 min después de que existe la acción de
+# autorregistro (creada en api.yml). Se espera a que aparezca para aplicarle su macro en esta misma corrida.
+- name: Esperar a que los nodos Windows se autorregistren
+  ansible.builtin.shell: |
+    api() { curl -s -H 'Content-Type: application/json' ${T:+-H "Authorization: Bearer $T"} -d "$1" {{ zabbix_web_url }}/api_jsonrpc.php; }
+    T=$(api '{"jsonrpc":"2.0","method":"user.login","params":{"username":"Admin","password":"'"$ZBX_PW"'"},"id":1}' | jq -r .result)
+    for i in $(seq 1 24); do
+      n=$(api '{"jsonrpc":"2.0","method":"host.get","params":{"output":["host"],"filter":{"host":{{ groups['windows'] | to_json }}}},"id":2}' | jq '.result | length')
+      [ "$n" = "{{ groups['windows'] | length }}" ] && echo "registrados: $n" && exit 0
+      sleep 10
+    done
+    echo "Windows aún no se registra"
+  environment:
+    ZBX_PW: "{{ secreto_zabbix_admin }}"
+  register: espera_win
+  changed_when: false
+  no_log: true
+
+- name: Macro de servicios de Windows
+  ansible.builtin.include_tasks: macro-windows.yml
+  when: "'registrados' in espera_win.stdout"
+
+- name: Tablero NEXO (disponibilidad de agentes activos y problemas)
+  ansible.builtin.include_tasks: tablero.yml

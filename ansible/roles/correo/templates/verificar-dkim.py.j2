@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+# {{ ansible_managed }}
+# Verifica la firma DKIM de un mensaje consultando la llave pública en el DNS del laboratorio ({{ ip_dns }}).
+# Uso: nexo-verificar-dkim /ruta/al/mensaje
+import sys
+import dkim
+import dns.resolver
+
+resolver = dns.resolver.Resolver(configure=False)
+resolver.nameservers = ["{{ ip_dns }}"]
+
+def consulta_txt(nombre, timeout=5):
+    nombre = nombre.decode() if isinstance(nombre, bytes) else nombre
+    respuesta = resolver.resolve(nombre.rstrip("."), "TXT", lifetime=timeout)
+    return b"".join(b"".join(r.strings) for r in respuesta)
+
+mensaje = open(sys.argv[1], "rb").read()
+valido = dkim.verify(mensaje, dnsfunc=consulta_txt)
+print("DKIM VALIDO" if valido else "DKIM INVALIDO")
+sys.exit(0 if valido else 1)

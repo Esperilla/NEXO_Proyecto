@@ -1,0 +1,3 @@
+- name: Reiniciar zabbix web
+  ansible.builtin.command: docker restart zabbix-web
+  failed_when: false

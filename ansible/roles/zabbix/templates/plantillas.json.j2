@@ -1,0 +1,81 @@
+{#- UUID v4 determinista (Zabbix 7 exige v4): md5 del nombre con los bits de versión 4 y variante. -#}
+{%- macro uuid4(s) -%}{%- set h = s | hash('md5') -%}{{ h[0:12] ~ '4' ~ h[13:16] ~ 'a' ~ h[17:32] }}{%- endmacro -%}
+{#- Plantillas "NEXO <sede>": un ítem net.tcp.listen por servicio crítico + disparador si deja de escuchar.
+    Los UUID se derivan del nombre (macro uuid4) para que la importación sea idempotente. -#}
+{%- set plantillas = [] -%}
+{%- for sede, servicios in zabbix_servicios.items() -%}
+{%-   set nombre = 'NEXO ' ~ sede -%}
+{%-   set items = [] -%}
+{%-   for s in servicios -%}
+{%-     set clave = 'net.tcp.listen[' ~ s.puerto ~ ']' -%}
+{%-     set _ = items.append({
+          "uuid": uuid4(nombre ~ clave),
+          "name": s.nombre ~ ' escuchando (' ~ s.puerto ~ ')',
+          "type": "ZABBIX_ACTIVE",
+          "key": clave,
+          "delay": "30s",
+          "history": "7d",
+          "value_type": "UNSIGNED",
+          "tags": [{"tag": "servicio", "value": s.nombre}],
+          "triggers": [{
+            "uuid": uuid4(nombre ~ clave ~ 'trigger'),
+            "expression": "last(/" ~ nombre ~ "/" ~ clave ~ ")=0",
+            "name": s.nombre ~ " detenido en {HOST.NAME}",
+            "priority": "HIGH"
+          }]
+        }) -%}
+{%-   endfor -%}
+{%-   if sede == 'Xalapa' -%}
+{%-     for c in zabbix_dns_consultas -%}
+{%-       set clave = 'net.dns.record[' ~ ip_dns ~ ',' ~ c.nombre ~ ',' ~ c.tipo ~ ']' -%}
+{%-       set ref = '/' ~ nombre ~ '/' ~ clave -%}
+{%-       set _ = items.append({
+            "uuid": uuid4(nombre ~ clave),
+            "name": c.etiqueta ~ " (consulta " ~ c.tipo ~ ")",
+            "type": "ZABBIX_ACTIVE",
+            "key": clave,
+            "delay": "30s",
+            "history": "7d",
+            "value_type": "TEXT",
+            "tags": [{"tag": "servicio", "value": "DNS"}],
+            "triggers": [{
+              "uuid": uuid4(nombre ~ clave ~ 'trigger'),
+              "expression": "find(" ~ ref ~ ",,\"like\",\"" ~ c.espera ~ "\")=0 or nodata(" ~ ref ~ ",90s)=1",
+              "name": c.etiqueta ~ " no responde en el DNS de {HOST.NAME}",
+              "priority": "HIGH"
+            }]
+          }) -%}
+{%-     endfor -%}
+{%-   endif -%}
+{%-   if sede == 'Coatepec' -%}
+{%-     set clave = 'vfs.file.contents[/sys/block/md0/md/degraded]' -%}
+{%-     set _ = items.append({
+          "uuid": uuid4(nombre ~ clave),
+          "name": "RAID5 md0: discos degradados",
+          "type": "ZABBIX_ACTIVE",
+          "key": clave,
+          "delay": "30s",
+          "history": "7d",
+          "value_type": "UNSIGNED",
+          "tags": [{"tag": "servicio", "value": "RAID"}],
+          "triggers": [{
+            "uuid": uuid4(nombre ~ clave ~ 'trigger'),
+            "expression": "last(/" ~ nombre ~ "/" ~ clave ~ ")>0",
+            "name": "RAID5 degradado en {HOST.NAME}",
+            "priority": "DISASTER"
+          }]
+        }) -%}
+{%-   endif -%}
+{%-   set _ = plantillas.append({
+        "uuid": uuid4(nombre),
+        "template": nombre,
+        "name": nombre,
+        "groups": [{"name": "Templates/NEXO"}],
+        "items": items
+      }) -%}
+{%- endfor -%}
+{{ {"zabbix_export": {
+      "version": "7.0",
+      "template_groups": [{"uuid": uuid4("Templates/NEXO"), "name": "Templates/NEXO"}],
+      "templates": plantillas
+   }} | to_json }}

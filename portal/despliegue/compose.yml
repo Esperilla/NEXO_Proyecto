@@ -1,0 +1,46 @@
+# Despliegue del portal en la VM de Azure. Las variables vienen de /opt/portal/.env (generado por cloud-init).
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: portal
+      POSTGRES_DB: trazabilidad
+      POSTGRES_PASSWORD: ${PORTAL_DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    # Solo escucha en la IP del túnel: el respaldo de Coatepec entra por WireGuard, nunca desde internet
+    ports:
+      - "${WG_IP}:5432:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "portal", "-d", "trazabilidad"]
+      interval: 5s
+      retries: 20
+
+  portal:
+    build: ./app
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      DATABASE_URL: postgresql://portal:${PORTAL_DB_PASSWORD}@db:5432/trazabilidad
+      RESPALDO_DB_PASSWORD: ${RESPALDO_DB_PASSWORD}
+      FLASK_SECRET: ${FLASK_SECRET}
+      OIDC_ISSUER: ${OIDC_ISSUER}
+      OIDC_CLIENT_ID: portal-trazabilidad
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET}
+
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    depends_on: [portal]
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+
+volumes:
+  pgdata:
+  caddy_data:

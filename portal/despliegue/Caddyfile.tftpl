@@ -1,0 +1,11 @@
+%{ if acme_email != "" ~}
+{
+	email ${acme_email}
+}
+
+%{ endif ~}
+${fqdn} {
+	encode gzip
+	reverse_proxy portal:8000
+	header Strict-Transport-Security "max-age=31536000"
+}

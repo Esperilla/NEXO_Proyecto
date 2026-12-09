@@ -1,0 +1,10 @@
+# docker-mailserver omite su configuración inicial cuando el contenedor solo se reinicia
+# ("Container was restarted. Skipping setup routines"), así que NO cargaría la llave DKIM nueva.
+# Por eso el contenedor se recrea en lugar de reiniciarse.
+- name: Reiniciar correo
+  community.docker.docker_compose_v2:
+    project_src: "{{ correo_dir }}"
+    state: present
+    recreate: always
+    wait: true
+    wait_timeout: 300

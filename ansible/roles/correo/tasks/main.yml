@@ -1,0 +1,75 @@
+# Servidor de correo de sierraverde.test con docker-mailserver (Postfix + Dovecot + OpenDKIM + OpenDMARC + SPF)
+- name: Herramientas de prueba de correo
+  ansible.builtin.apt:
+    name: [swaks, python3-dkim, python3-dnspython]
+    state: present
+
+- name: Directorios del servidor de correo
+  ansible.builtin.file:
+    path: "{{ correo_dir }}/{{ item }}"
+    state: directory
+    mode: "0755"
+  loop: [dms, dms/config, dms/mail-data, dms/mail-state, dms/mail-logs, roundcube]
+
+- name: Buzones (hash SHA512-CRYPT con sal estable para que sea idempotente)
+  ansible.builtin.copy:
+    dest: "{{ correo_dir }}/dms/config/postfix-accounts.cf"
+    mode: "0600"
+    content: |
+      {% for b in correo_buzones %}
+      {{ b }}@{{ lab_dominio }}|{SHA512-CRYPT}{{ secreto_buzones | password_hash('sha512', (b ~ lab_dominio) | hash('md5') | truncate(16, True, '')) }}
+      {% endfor %}
+  no_log: true
+  notify: Reiniciar correo
+
+- name: Postfix acepta envíos sin autenticación solo desde la red interna (alertas de Zabbix)
+  ansible.builtin.copy:
+    dest: "{{ correo_dir }}/dms/config/postfix-main.cf"
+    mode: "0644"
+    content: |
+      mynetworks = 127.0.0.0/8 [::1]/128 {{ lab_red }} 172.16.0.0/12
+  notify: Reiniciar correo
+
+- name: Configuración del webmail Roundcube
+  ansible.builtin.template:
+    src: roundcube.inc.php.j2
+    dest: "{{ correo_dir }}/roundcube/nexo.inc.php"
+    mode: "0644"
+
+- name: Definición de los contenedores (correo y webmail)
+  ansible.builtin.template:
+    src: compose.yml.j2
+    dest: "{{ correo_dir }}/compose.yml"
+    mode: "0644"
+  notify: Reiniciar correo
+
+- name: Servidor de correo en ejecución
+  community.docker.docker_compose_v2:
+    project_src: "{{ correo_dir }}"
+    state: present
+    wait: true
+    wait_timeout: 300
+
+- name: Generar llave DKIM (solo la primera vez)
+  ansible.builtin.command: docker exec mailserver setup config dkim keysize 2048 selector {{ correo_selector_dkim }} domain {{ lab_dominio }}
+  args:
+    creates: "{{ correo_dir }}/dms/config/opendkim/keys/{{ lab_dominio }}/{{ correo_selector_dkim }}.private"
+  notify: Reiniciar correo
+
+- name: Leer la llave pública DKIM
+  ansible.builtin.slurp:
+    src: "{{ correo_dir }}/dms/config/opendkim/keys/{{ lab_dominio }}/{{ correo_selector_dkim }}.txt"
+  register: dkim_txt
+
+- name: Publicar la llave DKIM como dato del host (la usa la zona DNS de Xalapa)
+  ansible.builtin.set_fact:
+    dkim_registro: "{{ dkim_txt.content | b64decode | regex_findall('\"([^\"]*)\"') | join('') }}"
+
+- name: Script de verificación DKIM contra el DNS del laboratorio
+  ansible.builtin.template:
+    src: verificar-dkim.py.j2
+    dest: /usr/local/bin/nexo-verificar-dkim
+    mode: "0755"
+
+- name: Aplicar reinicios pendientes antes de continuar
+  ansible.builtin.meta: flush_handlers
