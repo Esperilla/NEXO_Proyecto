@@ -213,7 +213,8 @@ else:
 informe = f"""# Informe de rendimiento — Portal de trazabilidad
 
 > Generado por `scripts/informe-rendimiento.py` a partir de la prueba `{sello}` ({fecha} hora del centro de México).
-> Los datos crudos están en `loadtest/resultados/{sello}/`.
+> Los datos crudos de k6 (serie de tiempo y resumen) se guardan en `loadtest/resultados/{sello}/`, carpeta
+> que no se versiona por su tamaño; todas las cifras de este informe salen de ellos y de la API de Zabbix.
 
 ## 1. Qué se probó
 

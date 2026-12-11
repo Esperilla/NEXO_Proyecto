@@ -133,6 +133,54 @@ function Invoke-Nube([string]$Modo = 'apply') {
   }
 }
 
+function Remove-NetworkWatcher {
+  # Azure crea por su cuenta "NetworkWatcher_<region>" en el grupo NetworkWatcherRG al crear la primera
+  # red virtual de la región. No viene de OpenTofu, así que `tofu destroy` no lo borra: se elimina aquí.
+  $region = $env:NEXO_AZ_REGION
+  $ids = & az network watcher list --query "[?location=='$region'].id" -o tsv
+  foreach ($id in ($ids | Where-Object { $_ })) {
+    Write-Host "    Borrando $($id.Split('/')[-1]) (creado automáticamente por Azure)"
+    Invoke-Comando az @('resource', 'delete', '--ids', $id)
+  }
+  if ((& az group exists --name NetworkWatcherRG) -eq 'true') {
+    $resto = (& az resource list --resource-group NetworkWatcherRG --query '[].id' -o tsv | Where-Object { $_ } | Measure-Object).Count
+    if ($resto -eq 0) { Invoke-Comando az @('group', 'delete', '--name', 'NetworkWatcherRG', '--yes') }
+    else { Write-Host "    NetworkWatcherRG conserva $resto recurso(s) de otras regiones: no se toca" -ForegroundColor Yellow }
+  }
+}
+
+function Write-EvidenciaDestruccion {
+  # Deja constancia, generada por el propio código, de que no queda nada del proyecto en Azure ni en VMware.
+  $dir = Join-Path $Raiz 'docs\evidencia'
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  $archivo = Join-Path $dir ('destruccion-{0:yyyyMMdd-HHmmss}.md' -f (Get-Date))
+  $grupo = (& az group exists --name rg-nexo-sierraverde)
+  $watcher = (& az group exists --name NetworkWatcherRG)
+  $etiquetados = (& az resource list --tag proyecto=nexo-como-codigo --query '[].id' -o tsv | Where-Object { $_ } | Measure-Object).Count
+  $grupos = (& az group list --query '[].name' -o tsv) -join ', '
+  $estado = (& tofu -chdir="$(Join-Path $Raiz 'tofu')" state list 2>$null | Measure-Object).Count
+  $vms = (& vagrant status --machine-readable | Select-String ',state,' | ForEach-Object { ($_ -split ',')[1] + ': ' + ($_ -split ',')[3] }) -join ' · '
+  $ok = ($grupo -eq 'false') -and ($watcher -eq 'false') -and ($etiquetados -eq 0) -and ($estado -eq 0)
+  @"
+# Evidencia de destrucción — $('{0:yyyy-MM-dd HH:mm:ss}' -f (Get-Date))
+
+Generada automáticamente por ``.\nexo.ps1 down`` al terminar.
+
+| Comprobación | Comando | Resultado |
+|---|---|---|
+| Grupo de recursos del proyecto | ``az group exists --name rg-nexo-sierraverde`` | ``$grupo`` |
+| Grupo creado automáticamente por Azure | ``az group exists --name NetworkWatcherRG`` | ``$watcher`` |
+| Recursos con la etiqueta del proyecto | ``az resource list --tag proyecto=nexo-como-codigo`` | ``$etiquetados`` |
+| Grupos de recursos que quedan en la suscripción | ``az group list`` | $(if ($grupos) { $grupos } else { '_(ninguno)_' }) |
+| Recursos en el estado de OpenTofu | ``tofu state list`` | ``$estado`` |
+| VM del laboratorio | ``vagrant status`` | $vms |
+
+**Resultado: $(if ($ok) { 'no queda ningún recurso del proyecto en la nube.' } else { 'REVISAR: quedan recursos.' })**
+"@ | Set-Content -Path $archivo -Encoding utf8
+  Write-Host "    Evidencia: $archivo" -ForegroundColor Green
+  if (-not $ok) { throw "La destrucción no quedó completa; revisa $archivo" }
+}
+
 function Invoke-Lab([string[]]$Maquinas = @()) {
   Invoke-Comando vagrant (@('up', '--no-provision') + $Maquinas)
   $linux = if ($Maquinas.Count) { $Maquinas | Where-Object { $_ -ne 'cor-win01' } } else { @('xal-dc01', 'coa-srv01', 'hua-mon01') }
@@ -175,8 +223,10 @@ try {
     'down' {
       Measure-Paso 'total-down' {
         Write-Paso 'Destruyendo recursos de nube'; Invoke-Nube 'destroy'
+        Write-Paso 'Borrando el Network Watcher que Azure crea solo'; Remove-NetworkWatcher
         Write-Paso 'Destruyendo VM del laboratorio'; Invoke-Comando vagrant @('destroy', '-f')
       }
+      Write-Paso 'Evidencia de destrucción'; Write-EvidenciaDestruccion
     }
     'nube'         { Initialize-Secretos; Measure-Paso 'nube' { Invoke-Nube } }
     'lab'          { Initialize-Secretos; Measure-Paso 'laboratorio' { Invoke-Lab @($Objetivo -split ',' | Where-Object { $_ }) } }
