@@ -13,6 +13,18 @@
       password={{ secreto_nas }}
   no_log: true
 
+# Si Coatepec se reconstruyó, el montaje anterior queda "colgado" (el servidor SMB ya no reconoce la sesión)
+# y mount falla con "File exists". Se desmonta en modo lazy solo si el montaje no responde.
+- name: Liberar montajes del NAS que ya no responden
+  ansible.builtin.shell: |
+    p=/mnt/nas-{{ item }}
+    if grep -qs " $p cifs " /proc/mounts && ! timeout 10 ls "$p" >/dev/null 2>&1; then
+      umount -l "$p" && echo LIBERADO
+    fi
+  register: montaje_colgado
+  changed_when: "'LIBERADO' in montaje_colgado.stdout"
+  loop: [ti, respaldos]
+
 - name: Montar recursos del NAS
   ansible.posix.mount:
     path: "/mnt/nas-{{ item }}"

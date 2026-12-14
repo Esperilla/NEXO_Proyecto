@@ -29,8 +29,28 @@
         wgc: "{{ wg | from_json }}"
       notify: Reiniciar wireguard
 
+    # Al reiniciar la VM, wg-quick arrancaba antes que Docker: su PostUp usa la cadena DOCKER-USER,
+    # que aún no existía, y el túnel se deshacía (encontrado al encender el laboratorio el 2026-12-09).
+    - name: Carpeta de ajustes del servicio del túnel
+      ansible.builtin.file:
+        path: /etc/systemd/system/wg-quick@wg0.service.d
+        state: directory
+        mode: "0755"
+
+    - name: El túnel espera a Docker al arrancar
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/wg-quick@wg0.service.d/nexo-docker.conf
+        mode: "0644"
+        content: |
+          # Administrado por Ansible (NEXO como Código)
+          [Unit]
+          After=docker.service
+          Wants=docker.service
+      register: wg_dropin
+
     - name: Túnel habilitado al arranque
-      ansible.builtin.service:
+      ansible.builtin.systemd_service:
         name: wg-quick@wg0
         state: started
         enabled: true
+        daemon_reload: "{{ wg_dropin is changed }}"
